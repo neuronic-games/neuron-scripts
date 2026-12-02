@@ -1234,23 +1234,80 @@ def startAllProcess():
         if os.path.isfile(os.path.join(_script_dir, settings_file))
     ]
 
-    def on_quit():
-        # Called from the keyboard hotkey's own listener thread (or from
-        # Ctrl+C on the main thread) - only signal here, don't do cleanup
-        # or touch Tk directly. Tk (used by show_lock_window) isn't
-        # thread-safe, so the lock window polls quit_event itself and
-        # destroys itself on the main thread; all the actual cleanup below
-        # runs exactly once, after whichever wait mechanism returns.
-        print('Ctrl+Shift+S pressed - quitting...')
+    cleanup_done = Event()
+
+    def emergency_exit():
+        # Safety net: if the normal cleanup hasn't finished 20s after
+        # Ctrl+Shift+S (e.g. guard's screen is stuck), restore the desktop,
+        # close the app and exit from here instead.
+        if cleanup_done.wait(20):
+            return
+        print('Normal shutdown is stuck - restoring the desktop and exiting anyway.')
+        for step in (restore_desktop, kill_app, kill_pulse):
+            try:
+                step()
+            except Exception as e:
+                print(f'  {step.__name__} failed: {e}')
+        try:
+            sys.stdout.flush()
+        except Exception:
+            pass
+        os._exit(1)
+
+    def on_quit(source='keyboard hook'):
+        # Called from a hotkey thread (or from Ctrl+C on the main thread) -
+        # only signal here, don't do cleanup or touch Tk directly. Tk (used
+        # by show_lock_window) isn't thread-safe, so the lock window polls
+        # quit_event itself and destroys itself on the main thread; all the
+        # actual cleanup below runs exactly once, after whichever wait
+        # mechanism returns.
+        if quit_event.is_set():
+            return
+        print(f'Ctrl+Shift+S pressed ({source}) - quitting...')
         quit_event.set()
+        Thread(target=emergency_exit, daemon=True).start()
+
+    # Ctrl+Shift+S, two ways:
+    # 1. A Windows hotkey (RegisterHotKey). Windows delivers it itself, so
+    #    it keeps working whatever has the keyboard - including apps
+    #    running as administrator - and can't be dropped.
+    # 2. The keyboard package's hook, as a backup (and on Linux). Windows
+    #    silently disconnects such hooks if their program is slow to answer,
+    #    and they don't see keys typed into administrator windows.
+    _hotkey_ok = False
+    if _IS_WIN:
+        win_hotkey_ready = Event()
+        win_hotkey_state = {'ok': False}
+
+        def windows_hotkey():
+            from ctypes import wintypes
+            user32 = windll.user32
+            MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT, WM_HOTKEY = 0x2, 0x4, 0x4000, 0x0312
+            if not user32.RegisterHotKey(None, 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x53):  # 'S'
+                print(f'Could not register Ctrl+Shift+S as a Windows hotkey (error '
+                      f'{ctypes.GetLastError()}; another program may be using it) - '
+                      'using the keyboard hook only.')
+                win_hotkey_ready.set()
+                return
+            win_hotkey_state['ok'] = True
+            win_hotkey_ready.set()
+            msg = wintypes.MSG()
+            while user32.GetMessageW(byref(msg), None, 0, 0) > 0:
+                if msg.message == WM_HOTKEY:
+                    on_quit('Windows hotkey')
+
+        Thread(target=windows_hotkey, daemon=True).start()
+        win_hotkey_ready.wait(5)
+        _hotkey_ok = win_hotkey_state['ok']
 
     try:
         import keyboard
         keyboard.add_hotkey('ctrl+shift+s', on_quit)
         _hotkey_ok = True
     except Exception as e:
-        print(f'Hotkey not available ({e}) - use Ctrl+C to quit.')
-        _hotkey_ok = False
+        print(f'Keyboard hook not available ({e})'
+              + (' - Ctrl+Shift+S still works through the Windows hotkey.' if _hotkey_ok
+                 else ' - use Ctrl+C to quit.'))
 
     if focus_thread:
         print('Keeping the keyboard focus on the app (appKeepFocus).')
@@ -1296,6 +1353,7 @@ def startAllProcess():
     restore_desktop()
     kill_app()
     kill_pulse()
+    cleanup_done.set()
 
 def _already_running():
     """True if another guard.py is already running (e.g. Launch was run
