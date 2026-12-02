@@ -36,23 +36,18 @@ IF "%ALT_SETTINGS%"=="" (
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :: Only one Launch at a time. Two running together (e.g. a double-click)
 :: each restart OBS, kill each other's freshly started OBS, and start two
-:: guards - which breaks OBS's virtual camera. A lock folder marks a Launch
-:: in progress; one older than 5 minutes is left over from a Launch that
-:: was closed partway, and is ignored.
-SET "LAUNCH_LOCK=%TEMP%\neuron-launch.lock"
-mkdir "%LAUNCH_LOCK%" 2>nul
+:: guards - which breaks OBS's virtual camera. So if another launch.cmd that
+:: started before this one is still running, this one exits. It checks the
+:: running processes (not a lock file), so a Launch that was closed partway
+:: never leaves anything behind that blocks the next one.
+powershell -NoProfile -Command "$all = Get-CimInstance Win32_Process; $ps = $all | Where-Object { $_.ProcessId -eq $PID }; $me = $all | Where-Object { $_.ProcessId -eq $ps.ParentProcessId }; $other = $all | Where-Object { $_.Name -eq 'cmd.exe' -and $_.CommandLine -match 'launch\.cmd' -and $me -and $_.ProcessId -ne $me.ProcessId -and ($_.CreationDate -lt $me.CreationDate -or ($_.CreationDate -eq $me.CreationDate -and $_.ProcessId -lt $me.ProcessId)) } | Select-Object -First 1; if ($other) { Write-Host ('Another Launch, started at ' + $other.CreationDate.ToString('HH:mm:ss') + ', is still running.'); exit 1 } else { exit 0 }"
 if errorlevel 1 (
-    powershell -NoProfile -Command "if (((Get-Date) - (Get-Item -LiteralPath $env:LAUNCH_LOCK).CreationTime).TotalMinutes -lt 5) { exit 1 } else { exit 0 }"
-    if errorlevel 1 (
-        echo.
-        echo Launch is already running - not starting a second one.
-        timeout /t 5 /nobreak >nul
-        exit /b
-    )
-    echo Found a lock left over from an earlier Launch - continuing.
-    rmdir "%LAUNCH_LOCK%" 2>nul
-    mkdir "%LAUNCH_LOCK%" 2>nul
+    echo Not starting a second one. If that Launch window is stuck, close it and try again.
+    timeout /t 8 /nobreak >nul
+    exit /b
 )
+:: Remove the lock folder older versions of this script used, if present.
+rmdir "%TEMP%\neuron-launch.lock" 2>nul
 
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 echo.
@@ -134,8 +129,6 @@ if exist "%~dp0launch_aux.cmd" (
 echo.
 echo Starting guard (app monitor / kiosk lockdown)...
 start /min cmd /c py -3 "%USERPROFILE%\Documents\Neuronic\neuron-scripts\guard.py"
-
-rmdir "%LAUNCH_LOCK%" 2>nul
 
 echo.
 echo ============================================================
