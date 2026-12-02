@@ -821,6 +821,15 @@ _CRASH_CODES = {
     0xE0434352: 'unhandled .NET exception',
 }
 
+def _short_exit(code):
+    """Short form of describe_exit() for PulseBoard, e.g. "crash 0xC0000005"."""
+    if code is None:
+        return 'exit code unknown'
+    u = code & 0xFFFFFFFF
+    if u >= 0xC0000000 or u in _CRASH_CODES:
+        return f'crash 0x{u:08X}'
+    return f'exit {code}'
+
 def describe_exit(code):
     """A plain-English guess at why the app exited, from its exit code."""
     if code is None:
@@ -1104,6 +1113,46 @@ def _log_status(watch):
         parts.append('app running' if getTasks(APP_EXE_NAME) else 'app not running')
     print('Status: ' + ', '.join(parts) + '.')
 
+# status.json: guard's view of the exhibit, rewritten every STATUS_EVERY
+# seconds. pulse.py sends it to PulseBoard each minute (see pulseInterval),
+# and treats a file older than ~2 minutes as "guard isn't running".
+STATUS_FILE  = os.path.join(_script_dir, 'status.json')
+STATUS_EVERY = 20
+
+def _roll_day(watch):
+    today = datetime.now().date()
+    if watch.get('restarts_day') != today:
+        watch['restarts_day'] = today
+        watch['restarts_today'] = 0
+
+def _write_status(watch, valid_for=120):
+    """valid_for: seconds pulse.py should trust this file for. Raised
+    before something that blocks guard's checks for minutes."""
+    import json
+    _roll_day(watch)
+    app_up = bool(watch['pids']) if _IS_WIN else bool(getTasks(APP_EXE_NAME))
+    status = {
+        'written_at':     time.time(),
+        'valid_for':      valid_for,
+        'app_up':         '1' if app_up else '0',
+        'last_exit':      watch.get('last_exit', ''),
+        'restarts_today': str(watch.get('restarts_today', 0)),
+        'app_started':    watch.get('app_started', ''),
+    }
+    if _IS_WIN:
+        shown = _app_windows(watch['pids'])[0] if app_up else []
+        ready = watch['ready'] if APP_READY_TITLE else bool(shown)
+        status['app_ready'] = '1' if (app_up and ready) else '0'
+        status['displays']  = str(windll.user32.GetSystemMetrics(80))  # SM_CMONITORS
+        if getattr(settings, 'startObs', False):
+            status['obs_running'] = '1' if _pids_named('obs64.exe') else '0'
+    else:
+        status['app_ready'] = status['app_up']
+    tmp = STATUS_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(status, f)
+    os.replace(tmp, STATUS_FILE)
+
 def _restart_obs():
     """Run start_obs.cmd (closes the app and OBS, restarts OBS with its
     virtual camera, reopens projectors) and log the end of its output."""
@@ -1144,6 +1193,10 @@ def _check_app_ready(watch):
     watch['killed_by_guard'] = 'it was stuck loading'
     kill_app()
     if getattr(settings, 'startObs', False):
+        try:
+            _write_status(watch, valid_for=420)  # start_obs.cmd can take up to 5 minutes
+        except Exception:
+            pass
         _restart_obs()
     return True
 
@@ -1154,7 +1207,8 @@ def getTaskProcess(stop_event):
     import traceback
     watch = {'pids': set(), 'no_window_since': None, 'hung_checks': 0, 'last_status': 0.0,
              'proc': None, 'killed_by_guard': None, 'started': False,
-             'started_at': 0.0, 'ready': False, 'stuck_tries': 0}
+             'started_at': 0.0, 'ready': False, 'stuck_tries': 0,
+             'status_written': -STATUS_EVERY, 'last_exit': '', 'app_started': ''}
     while not stop_event.is_set():
         delay = 5
         try:
@@ -1172,18 +1226,26 @@ def getTaskProcess(stop_event):
                 break
             if not running:
                 proc = watch['proc']
+                at = datetime.now().strftime('%m/%d %H:%M')
                 if watch['killed_by_guard']:
                     print(f'App stopped: guard.py closed it because {watch["killed_by_guard"]}.')
+                    watch['last_exit'] = f'closed by guard ({watch["killed_by_guard"]}) at {at}'
                 elif proc is not None:
                     try:
                         code = proc.wait(timeout=2)
                     except Exception:
                         code = None
                     print(f'App stopped on its own: {describe_exit(code)}.')
+                    watch['last_exit'] = f'{_short_exit(code)} at {at}'
                 elif watch['started']:
                     print('App stopped on its own (exit code unknown for Chrome).')
+                    watch['last_exit'] = f'stopped at {at}'
+                if watch['started']:
+                    _roll_day(watch)
+                    watch['restarts_today'] += 1
                 watch['killed_by_guard'] = None
                 watch['proc'] = start_app()
+                watch['app_started'] = datetime.now().strftime('%m/%d %H:%M')
                 watch['started'] = True
                 watch['started_at'] = time.monotonic()
                 watch['ready'] = False
@@ -1198,6 +1260,12 @@ def getTaskProcess(stop_event):
                 delay = 3  # stuck loading - killed, restart it on the next check
             if _IS_WIN and getattr(settings, 'startObs', False):
                 _restore_obs_projectors(watch)
+            if time.monotonic() - watch['status_written'] >= STATUS_EVERY:
+                watch['status_written'] = time.monotonic()
+                try:
+                    _write_status(watch)
+                except Exception as e:
+                    print(f'Could not write status.json: {e}')
             if time.monotonic() - watch.get('last_status', 0) >= 3600:
                 watch['last_status'] = time.monotonic()
                 _log_status(watch)

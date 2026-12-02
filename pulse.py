@@ -1,9 +1,9 @@
-# pulse.py v3.0
+# pulse.py v3.1
 # Report a pulse to PulseBoard. Cross-platform: Windows, macOS, Linux.
 # Neuronic 2025
 
 import os, sys, time, json, socket, platform, subprocess, shutil, ssl, getpass
-import urllib.request, urllib.parse
+import urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timedelta
 
 import argparse
@@ -52,7 +52,18 @@ except ImportError:
 
 host_name = socket.gethostname()
 host_ip   = socket.gethostbyname(host_name)
-pulse_url = f"https://zapsheets.com/app/{settings.sheetID}/pulseboard/pulse"
+pulse_url  = f"https://zapsheets.com/app/{settings.sheetID}/pulseboard/pulse"
+status_url = f"https://zapsheets.com/app/{settings.sheetID}/pulseboard/status"
+
+# Seconds between status reports to /pulseboard/status (kept in PulseBoard's
+# live view; the sheet is updated from them nightly). 0 = off: only the
+# original reports (start, app up, every 5 hours) are sent.
+try:
+    STATUS_INTERVAL = int(getattr(settings, 'pulseInterval', 60) or 0)
+except (TypeError, ValueError):
+    STATUS_INTERVAL = 60
+if STATUS_INTERVAL:
+    STATUS_INTERVAL = max(STATUS_INTERVAL, 15)
 
 # ── System info ───────────────────────────────────────────────────────────────
 
@@ -226,7 +237,7 @@ crash_file = os.path.join(
     getattr(settings, 'crashPath', 'crash.log')
 )
 
-def read_and_clear_crashes():
+def read_and_clear_crashes(clear=True):
     if not os.path.exists(crash_file):
         return 0, ''
     with open(crash_file, 'r') as f:
@@ -238,15 +249,49 @@ def read_and_clear_crashes():
             times.append(t)
         except IndexError:
             pass
-    open(crash_file, 'w').close()
+    if clear:
+        open(crash_file, 'w').close()
     return len(lines), ', '.join(times)
+
+# ── guard.py's status.json ───────────────────────────────────────────────────
+
+status_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'status.json')
+
+def read_guard_status():
+    """guard.py's latest view of the exhibit (app up/ready, OBS, displays,
+    last exit, restarts today), or None if guard isn't writing it."""
+    try:
+        with open(status_file, encoding='utf-8') as f:
+            data = json.load(f)
+        age = time.time() - float(data.get('written_at', 0))
+        if age > float(data.get('valid_for', 120)):
+            return None
+        return {k: str(v) for k, v in data.items() if k not in ('written_at', 'valid_for')}
+    except Exception:
+        return None
+
+def status_fields():
+    """Extra fields for /pulseboard/status."""
+    guard = read_guard_status()
+    if guard:
+        fields = dict(guard, guard_alive='1')
+    else:
+        fields = {'guard_alive': '0', 'app_up': '1' if is_running() else '0'}
+    fields['pulse_interval'] = str(STATUS_INTERVAL)
+    return fields
 
 # ── Send heartbeat ─────────────────────────────────────────────────────────────
 
 _last_result = {}
+_last_http_code = None
 
-def send_pulse(status='', include_crashes=False):
-    global _last_result
+def send_pulse(status='', include_crashes=False, url=None, extra=None):
+    """POST a report. url defaults to /pulseboard/pulse. Returns True if the
+    server said ok; _last_http_code is set to the HTTP error code, if any
+    (404 from /pulseboard/status = that endpoint isn't deployed)."""
+    global _last_result, _last_http_code
+    url = url or pulse_url
+    _last_http_code = None
     payload = {
         'tab':         settings.orgName,
         'exhibit':     settings.exhibitName,
@@ -267,19 +312,51 @@ def send_pulse(status='', include_crashes=False):
         crashes, crash_times = read_and_clear_crashes()
         payload['crashes']     = crashes
         payload['crash_times'] = crash_times
+    if extra:
+        payload.update(extra)
 
+    name = url.rsplit('/', 1)[-1].capitalize()   # "Pulse" or "Status"
+    stamp = datetime.now().strftime('%H:%M:%S')
     data = urllib.parse.urlencode(payload).encode()
     try:
-        with urllib.request.urlopen(pulse_url, data, timeout=15, context=_SSL_CONTEXT) as resp:
+        with urllib.request.urlopen(url, data, timeout=15, context=_SSL_CONTEXT) as resp:
             result = json.loads(resp.read())
         _last_result = result
         if result.get('ok'):
-            print(f"[{datetime.now().strftime('%H:%M:%S')}] Pulse OK")
+            if url == pulse_url or args.test:
+                print(f"[{stamp}] {name} OK")
             return True
-        print(f"[{datetime.now().strftime('%H:%M:%S')}] Server error: {result.get('error', 'unknown')}")
+        print(f"[{stamp}] {name}: server error: {result.get('error', 'unknown')}")
+    except urllib.error.HTTPError as e:
+        _last_http_code = e.code
+        if not (e.code == 404 and url == status_url):
+            print(f"[{stamp}] {name}: server error HTTP {e.code}")
     except Exception as e:
-        print(f"Warning: could not reach server ({e})")
+        print(f"[{stamp}] {name}: could not reach server ({e})")
     return False
+
+def send_status():
+    """One status report. Returns 'ok', 'missing' (endpoint not deployed)
+    or 'error'. Crashes are included (and crash.log cleared) only if the
+    report gets through, so none are lost while the server is unreachable."""
+    crashes, crash_times = read_and_clear_crashes(clear=False)
+    extra = {'crashes': str(crashes), 'crash_times': crash_times, **status_fields()}
+    if not send_pulse(status='Ok' if is_running() else '', url=status_url, extra=extra):
+        return 'missing' if _last_http_code == 404 else 'error'
+    if crashes:
+        _drop_crash_lines(crashes)
+    return 'ok'
+
+def _drop_crash_lines(n):
+    """Remove the first n lines of crash.log (the ones just reported),
+    keeping any written since."""
+    try:
+        with open(crash_file, 'r') as f:
+            rest = f.readlines()[n:]
+        with open(crash_file, 'w') as f:
+            f.writelines(rest)
+    except Exception:
+        pass
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
 
@@ -294,6 +371,14 @@ if args.test:
     print(f"App {exe}: {'running' if running else 'not running'}")
     # Crashes are left out so the test doesn't clear crash.log.
     ok = send_pulse(status='Ok' if running else '')
+    if STATUS_INTERVAL:
+        fields = status_fields()
+        print(f"Status ({'from guard' if fields['guard_alive'] == '1' else 'guard not running'}): "
+              + ', '.join(f'{k}={v}' for k, v in fields.items()))
+        if send_pulse(status='Ok' if running else '', url=status_url, extra=fields):
+            print(f"Status reports OK - this PC will report every {STATUS_INTERVAL}s.")
+        elif _last_http_code == 404:
+            print("PulseBoard has no /status endpoint yet - this PC will report every 5 hours.")
     if ok:
         print(f"Success - check the '{settings.orgName}' tab for row '{settings.exhibitName}'.")
         share_url = _last_result.get('share_url')
@@ -306,13 +391,41 @@ if args.test:
     sys.exit(0 if ok else 1)
 
 print(f"Monitoring {settings.exhibitName} → {pulse_url}")
+# One report to /pulse at start, so a new machine shows in the sheet right away.
 send_pulse(include_crashes=True)
 last_crash_pulse = time.time()
 
+# Status mode: a report to /status every STATUS_INTERVAL seconds.
+# Fallback ("legacy") mode, when STATUS_INTERVAL is 0 or the server has no
+# /status endpoint yet: reports to /pulse when the app comes up and every 5
+# hours. In fallback, /status is tried again every hour.
+legacy = not STATUS_INTERVAL
+retry_status_at = 0.0
+next_status = time.time()
 update_counter = 0
-while True:
-    res = is_running()
+if STATUS_INTERVAL:
+    print(f"Status reports every {STATUS_INTERVAL}s → {status_url}")
 
+while True:
+    now = time.time()
+    if STATUS_INTERVAL and now >= next_status and (not legacy or now >= retry_status_at):
+        next_status = now + STATUS_INTERVAL
+        result = send_status()
+        if result == 'missing':
+            if not legacy:
+                print("PulseBoard has no /status endpoint yet - reporting every 5 hours "
+                      "instead (trying /status again hourly).")
+            legacy = True
+            retry_status_at = now + 3600
+        elif result == 'ok' and legacy:
+            print(f"/status is available - reporting every {STATUS_INTERVAL}s.")
+            legacy = False
+
+    if not legacy:
+        time.sleep(max(1.0, next_status - time.time()))
+        continue
+
+    res = is_running()
     if not res:
         update_counter = 0
         time.sleep(2)

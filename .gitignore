@@ -6,3 +6,5 @@ settings-*.py
 launch_aux.cmd
 settings_phidget.py
 settings_serial.py
+status.json
+status.json.tmp

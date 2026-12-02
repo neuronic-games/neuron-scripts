@@ -22,7 +22,7 @@ Scripts that run Neuronic exhibits on Windows kiosk PCs. They launch and watch t
 2. Runs `git pull` to get the latest scripts.
 3. **`archive_update.py`**: if `checkForUpdate` is on, downloads and unzips a newer version of the app.
 4. **`start_obs.cmd`**: starts OBS Studio, only if `startObs` is on. It closes the app first, because a running app keeps the old OBS's virtual camera open and the new OBS then can't start its own ("Failed to start virtual camera").
-5. **`pulse.py`**: only if `sheetID` is set. Sends this machine's status to [PulseBoard](#pulseboard-optional) when it starts, when the app comes up, and every 5 hours after that.
+5. **`pulse.py`**: only if `sheetID` is set. Sends this machine's status to [PulseBoard](#pulseboard-optional) every minute (`pulseInterval`).
 6. **`clean_up_folder.py --loop`**: deletes old files, only if `cleanupFolders` is set.
 7. **`launch_aux.cmd`**: your own extra launch steps, only if that file exists.
    `guard.py` also runs **`listen_phidget.py`** (Phidget buttons → keypresses) when `settings_phidget.py` exists, and **`serial_tcp_client.py`** (Arduino → the app over TCP) when `settings_serial.py` exists. See [Phidget buttons](#phidget-buttons-only-for-exhibits-with-a-phidget-windows) and [Arduino over serial](#arduino-over-serial-only-for-exhibits-with-a-serial-device).
@@ -303,6 +303,7 @@ Leave `sheetID` blank, the default, and PulseBoard is off. `launch.cmd` and `lau
 | `sheetID` | The Google Sheet that PulseBoard reports go to. **Blank = PulseBoard off.** | `"<your-sheet-id>"` |
 | `orgName` | The site or client. It's the name of this machine's tab in the sheet, and machines with the same `orgName` are grouped together. If the tab doesn't exist yet, it's created on the first report. Older settings files call this `sheetName`, which still works. | `"CMH"` |
 | `exhibitName` | This machine's name. It must be **unique on that tab**, because it's how PulseBoard finds this machine's row. Use capitals and dashes, with no spaces. | `"SKELETAL-POP-1"` |
+| `pulseInterval` | Seconds between live status reports. Default `60`. `0` = only the original reports (at start, when the app comes up, and every 5 hours). | `60` |
 
 ### Required: the exhibit app
 
@@ -528,12 +529,17 @@ It's **off by default**. Leave `sheetID` blank and nothing is sent.
 
 ### What gets reported, and when
 
-`pulse.py` reports when it starts, when the app comes up, and every 5 hours while the app runs. Each report includes:
+`pulse.py` sends a **status report every minute** (`pulseInterval`). PulseBoard keeps the latest one for each machine and shows it live in the admin view, where a machine that hasn't reported for 3 minutes shows as **offline**. The sheet is updated from them **once a night**, which keeps well inside Google's limits on sheet writes. `pulse.py` also sends one report straight to the sheet when it starts, so a new machine appears there right away.
+
+Each report includes:
 - the app's status (**Ok** when it's running)
 - host name, IP address and signed-in user
 - Windows version, memory, disk, uptime and last reboot
 - TeamViewer ID
 - the number and times of app crashes `guard.py` has restarted since the last report
+- from `guard.py` (it writes them to `status.json` every 20 seconds): whether the app is up and ready (its main window is showing), whether OBS is running, the number of displays, how the app last stopped (for example `crash 0xC0000005 at 12/02 14:02`), restarts today, and when the app last started. If `guard.py` isn't running, the report says so (`guard_alive` = 0).
+
+If the PulseBoard server doesn't accept status reports, `pulse.py` goes back to the original schedule (when the app comes up, and every 5 hours) and tries status reports again every hour. `pulse.py --test` sends one of each and says which schedule this PC will use.
 
 Notes you type into the sheet or the dashboard are never overwritten.
 
