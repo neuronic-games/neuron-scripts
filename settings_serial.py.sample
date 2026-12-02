@@ -1,0 +1,29 @@
+# settings_serial.py.sample
+# Arduino (serial) -> exhibit app (TCP), for exhibits that use one.
+#
+# Only for exhibits with an Arduino or other serial device: copy this file
+# to settings_serial.py (in the scripts folder) and edit it. When
+# settings_serial.py exists, guard.py runs serial_tcp_client.py, which
+# reads bytes from the serial port and sends them on to the exhibit app
+# over a local TCP connection. Without the file, it doesn't run.
+#
+# Needs the pyserial package (in requirements.txt).
+
+# The serial port: "auto" finds the Arduino by itself, so it keeps working
+# if Windows gives it a different COM number (e.g. plugged into another
+# USB port). Or name it, e.g. "COM5" (Windows) or "/dev/ttyACM0" (Linux).
+serialPort = "auto"
+
+# Only with "auto", if more than one serial device is plugged in: text
+# that's part of the right one's name or ID, as shown by
+#   py -3 serial_tcp_client.py --list
+# e.g. "Arduino", "CH340" or "VID:PID=2341:0043". Leave "" to take the
+# first Arduino-like device found.
+serialMatch = ""
+
+# Speed - must match Serial.begin(...) in the Arduino sketch.
+serialBaud = 9600
+
+# Where the exhibit app listens for the data.
+tcpHost = "localhost"
+tcpPort = 55555

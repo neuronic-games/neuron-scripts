@@ -25,7 +25,7 @@ Scripts that run Neuronic exhibits on Windows kiosk PCs. They launch and watch t
 5. **`pulse.py`**: only if `sheetID` is set. Sends this machine's status to [PulseBoard](#pulseboard-optional) when it starts, when the app comes up, and every 5 hours after that.
 6. **`clean_up_folder.py --loop`**: deletes old files, only if `cleanupFolders` is set.
 7. **`launch_aux.cmd`**: your own extra launch steps, only if that file exists.
-   `guard.py` also runs **`listen_phidget.py`** (Phidget buttons → keypresses) when `settings_phidget.py` exists. See [Phidget buttons](#phidget-buttons-only-for-exhibits-with-a-phidget-windows).
+   `guard.py` also runs **`listen_phidget.py`** (Phidget buttons → keypresses) when `settings_phidget.py` exists, and **`serial_tcp_client.py`** (Arduino → the app over TCP) when `settings_serial.py` exists. See [Phidget buttons](#phidget-buttons-only-for-exhibits-with-a-phidget-windows) and [Arduino over serial](#arduino-over-serial-only-for-exhibits-with-a-serial-device).
 8. **`guard.py`**: starts the exhibit app full-screen and locks the desktop. It restarts the app if it crashes or stops responding. It also restores the app if it gets minimized, and restarts it if it's still running with no window on screen.
 
 Press **Ctrl+Shift+S** to quit the app and unlock the desktop.
@@ -421,6 +421,23 @@ A Phidget is a small USB board, such as the InterfaceKit 2/2/2, with inputs for 
 3. Run Launch. `guard.py` starts `listen_phidget.py` with no window, so it can't take the keyboard from the app. It restarts the script if it stops, and stops it on Ctrl+Shift+S. You don't need `launch_aux.cmd` for this.
 
 **If a button doesn't work,** look in `listen_phidget.log` in the scripts folder. It logs when the Phidget attaches or is unplugged, and every press. If it keeps saying `Still waiting for the Phidget`, check the USB cable, and close the **Phidget Control Panel**, because only one program can use the board at a time. The app only gets the keys while it has the keyboard focus, which `appKeepFocus` takes care of.
+
+### Arduino over serial (only for exhibits with a serial device)
+
+`serial_tcp_client.py` reads bytes from an Arduino, or another serial device, and forwards them to the exhibit app over a local TCP connection. The app listens on `tcpPort`. It only runs on exhibits that have a `settings_serial.py`.
+
+**To set it up:**
+
+1. Copy `settings_serial.py.sample` to `settings_serial.py` and check the settings. The defaults are `serialPort = "auto"`, 9600 baud and TCP port 55555.
+   - **`serialPort = "auto"`** finds the Arduino by its USB identity. It keeps working if Windows gives it a different COM number, for example after it's plugged into another USB port.
+   - If more than one serial device is connected, set **`serialMatch`** to part of the right one's name or ID. To see the names, run:
+     ```bat
+     py -3 serial_tcp_client.py --list
+     ```
+   - **`serialBaud`** must match `Serial.begin(...)` in the Arduino sketch.
+2. Run Launch. `guard.py` starts `serial_tcp_client.py` with no window, restarts it if it stops, and stops it on Ctrl+Shift+S. Remove any line from `launch_aux.cmd` that started it before, because two copies can't share the serial port.
+
+**If the app gets nothing,** look in `serial_tcp_client.log`. It logs each problem once, and again when it's fixed: no Arduino found, the port couldn't be opened, or the app isn't listening on its TCP port. It retries every 5 seconds. To watch the data arriving, stop the exhibit and run `py -3 serial_tcp_client.py -v`. Exhibit-specific handling of the data can go in `kiosk.py`.
 
 ### Video (`send_video.py`)
 

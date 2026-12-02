@@ -1223,10 +1223,16 @@ def startAllProcess():
     )
     focus_thread = Thread(target=keep_focus, args=(stop_event,), daemon=True) \
         if (_IS_WIN and APP_KEEP_FOCUS and not NO_APP_CONFIGURED) else None
-    # Phidget buttons -> keypresses, only on exhibits with a settings_phidget.py.
-    phidget_thread = Thread(target=supervise_script, args=('listen_phidget.py', stop_event),
-                            daemon=True) \
-        if os.path.isfile(os.path.join(_script_dir, 'settings_phidget.py')) else None
+    # Helper scripts, each run only on exhibits that have its settings file:
+    #   settings_phidget.py -> listen_phidget.py     (Phidget buttons -> keypresses)
+    #   settings_serial.py  -> serial_tcp_client.py  (Arduino serial -> the app over TCP)
+    helper_threads = [
+        (settings_file, script,
+         Thread(target=supervise_script, args=(script, stop_event), daemon=True))
+        for settings_file, script in (('settings_phidget.py', 'listen_phidget.py'),
+                                      ('settings_serial.py', 'serial_tcp_client.py'))
+        if os.path.isfile(os.path.join(_script_dir, settings_file))
+    ]
 
     def on_quit():
         # Called from the keyboard hotkey's own listener thread (or from
@@ -1249,9 +1255,9 @@ def startAllProcess():
     if focus_thread:
         print('Keeping the keyboard focus on the app (appKeepFocus).')
         focus_thread.start()
-    if phidget_thread:
-        print('settings_phidget.py found - running listen_phidget.py.')
-        phidget_thread.start()
+    for settings_file, script, thread in helper_threads:
+        print(f'{settings_file} found - running {script}.')
+        thread.start()
 
     use_lock_window = _IS_WIN and (NO_APP_CONFIGURED or lock_behind_app)
     if task_thread and not use_lock_window:
@@ -1285,8 +1291,8 @@ def startAllProcess():
         task_thread.join(timeout=5)
     if focus_thread:
         focus_thread.join(timeout=3)
-    if phidget_thread:
-        phidget_thread.join(timeout=5)
+    for _settings_file, _script, thread in helper_threads:
+        thread.join(timeout=5)
     restore_desktop()
     kill_app()
     kill_pulse()
