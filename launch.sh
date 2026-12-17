@@ -96,8 +96,7 @@ fi
 
 echo
 echo "Starting guard (app monitor / kiosk lockdown)..."
-cd "$NEURON_DIR" || exit
-nohup python3 "guard.py" >/dev/null 2>&1 &
+nohup python3 "$NEURON_DIR/guard.py" >/dev/null 2>&1 &
 
 echo
 echo "============================================================"
