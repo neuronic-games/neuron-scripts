@@ -1071,9 +1071,7 @@ def _check_app_windows(watch):
     if minimized:
         if not watch.get("restoring"):
             print(
-                f"{APP_EXE_NAME}: {
-                    len(minimized)
-                } window(s) minimized - restoring them."
+                f"{APP_EXE_NAME}: {len(minimized)} window(s) minimized - restoring them."
             )
         watch["restoring"] = True
         for h in minimized:
