@@ -2,46 +2,61 @@
 # Neuronic 2025
 # Cross-platform: Windows kiosk features active on Windows only.
 
-import os, sys
+import logging
+import subprocess
+import time
+import archive_update
+import settings
+import settings_loader  # must run before `import settings` below
+from threading import Thread, Event
+from datetime import datetime
+import os
+import sys
 
-_IS_WIN = sys.platform == 'win32'
-_IS_MAC = sys.platform == 'darwin'
+_IS_WIN = sys.platform == "win32"
+_IS_MAC = sys.platform == "darwin"
 
 # ── Logging: set up first so import errors are captured ──────────────────────
 # guard.log keeps previous runs (each starts with a ==== line), so a crash
 # isn't lost when guard is relaunched. Once it passes ~1 MB it's moved to
 # guard.log.1 (replacing the older one) and a fresh guard.log is started.
 # Every line starts with the date and time.
-if __name__ == '__main__':
+if __name__ == "__main__":
     import time as _time
-    _log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'guard.log')
+
+    _log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.log")
     try:
         if os.path.getsize(_log_path) > 1_000_000:
-            os.replace(_log_path, _log_path + '.1')
+            os.replace(_log_path, _log_path + ".1")
     except OSError:
         pass
-    _log_file = open(_log_path, 'a', buffering=1)
+    _log_file = open(_log_path, "a", buffering=1)
+
     class _Tee:
         def __init__(self, *streams):
             self.streams = streams
             self.at_line_start = True
+
         def write(self, data):
             if not data:
                 return
             parts = []
             for line in data.splitlines(keepends=True):
                 if self.at_line_start:
-                    parts.append(_time.strftime('%Y-%m-%d %H:%M:%S  '))
+                    parts.append(_time.strftime("%Y-%m-%d %H:%M:%S  "))
                 parts.append(line)
-                self.at_line_start = line.endswith('\n')
-            data = ''.join(parts)
+                self.at_line_start = line.endswith("\n")
+            data = "".join(parts)
             for s in self.streams:
                 try:
                     s.write(data)
                 except UnicodeEncodeError:
-                    s.write(data.encode('ascii', errors='replace').decode('ascii'))
+                    s.write(data.encode("ascii", errors="replace").decode("ascii"))
+
         def flush(self):
-            for s in self.streams: s.flush()
+            for s in self.streams:
+                s.flush()
+
     sys.stdout = _Tee(sys.__stdout__, _log_file)
     sys.stderr = _Tee(sys.__stderr__, _log_file)
     # If Python itself crashes (e.g. an access violation in Windows code
@@ -49,18 +64,12 @@ if __name__ == '__main__':
     # traceback. faulthandler still writes what every thread was doing at
     # that moment into guard.log ("Windows fatal exception: ...").
     import faulthandler
+
     faulthandler.enable(file=_log_file, all_threads=True)
-    print('=' * 60)
-    print('guard.py starting...')
-    print('Press Ctrl+Shift+S to quit and restore desktop.')
+    print("=" * 60)
+    print("guard.py starting...")
+    print("Press Ctrl+Shift+S to quit and restore desktop.")
 
-import time, subprocess, logging
-from datetime import datetime
-from threading import Thread, Event
-
-import settings_loader  # must run before `import settings` below
-import settings
-import archive_update
 
 # ── Windows-only imports ──────────────────────────────────────────────────────
 if _IS_WIN:
@@ -76,89 +85,132 @@ if _IS_WIN:
     # "expected LP_PROCESSENTRY32W instance instead of pointer to
     # PROCESSENTRY32W".)
     class PROCESSENTRY32W(ctypes.Structure):
-        _fields_ = [('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD),
-                    ('th32ProcessID', wintypes.DWORD),
-                    ('th32DefaultHeapID', ctypes.c_size_t),
-                    ('th32ModuleID', wintypes.DWORD), ('cntThreads', wintypes.DWORD),
-                    ('th32ParentProcessID', wintypes.DWORD),
-                    ('pcPriClassBase', ctypes.c_long), ('dwFlags', wintypes.DWORD),
-                    ('szExeFile', ctypes.c_wchar * 260)]
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", ctypes.c_wchar * 260),
+        ]
 
-    class MONITORINFO(ctypes.Structure):          # MONITORINFOEXW
-        _fields_ = [('cbSize', wintypes.DWORD), ('rcMonitor', wintypes.RECT),
-                    ('rcWork', wintypes.RECT), ('dwFlags', wintypes.DWORD),
-                    ('szDevice', ctypes.c_wchar * 32)]
+    class MONITORINFO(ctypes.Structure):  # MONITORINFOEXW
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("rcMonitor", wintypes.RECT),
+            ("rcWork", wintypes.RECT),
+            ("dwFlags", wintypes.DWORD),
+            ("szDevice", ctypes.c_wchar * 32),
+        ]
 
     # For display names like "INSIGNIA-TV" (QueryDisplayConfig).
     class LUID(ctypes.Structure):
-        _fields_ = [('LowPart', wintypes.DWORD), ('HighPart', wintypes.LONG)]
+        _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
 
     class DISPLAYCONFIG_PATH_INFO(ctypes.Structure):
-        _fields_ = [('srcAdapter', LUID), ('srcId', ctypes.c_uint32),
-                    ('srcModeIdx', ctypes.c_uint32), ('srcFlags', ctypes.c_uint32),
-                    ('tgtAdapter', LUID), ('tgtId', ctypes.c_uint32),
-                    ('tgtModeIdx', ctypes.c_uint32), ('outputTechnology', ctypes.c_uint32),
-                    ('rotation', ctypes.c_uint32), ('scaling', ctypes.c_uint32),
-                    ('refreshNum', ctypes.c_uint32), ('refreshDen', ctypes.c_uint32),
-                    ('scanLineOrdering', ctypes.c_uint32), ('targetAvailable', wintypes.BOOL),
-                    ('tgtFlags', ctypes.c_uint32), ('flags', ctypes.c_uint32)]
+        _fields_ = [
+            ("srcAdapter", LUID),
+            ("srcId", ctypes.c_uint32),
+            ("srcModeIdx", ctypes.c_uint32),
+            ("srcFlags", ctypes.c_uint32),
+            ("tgtAdapter", LUID),
+            ("tgtId", ctypes.c_uint32),
+            ("tgtModeIdx", ctypes.c_uint32),
+            ("outputTechnology", ctypes.c_uint32),
+            ("rotation", ctypes.c_uint32),
+            ("scaling", ctypes.c_uint32),
+            ("refreshNum", ctypes.c_uint32),
+            ("refreshDen", ctypes.c_uint32),
+            ("scanLineOrdering", ctypes.c_uint32),
+            ("targetAvailable", wintypes.BOOL),
+            ("tgtFlags", ctypes.c_uint32),
+            ("flags", ctypes.c_uint32),
+        ]
 
     class DISPLAYCONFIG_MODE_INFO(ctypes.Structure):
-        _fields_ = [('raw', ctypes.c_byte * 64)]
+        _fields_ = [("raw", ctypes.c_byte * 64)]
 
     class DISPLAYCONFIG_DEVICE_INFO_HEADER(ctypes.Structure):
-        _fields_ = [('type', ctypes.c_uint32), ('size', ctypes.c_uint32),
-                    ('adapterId', LUID), ('id', ctypes.c_uint32)]
+        _fields_ = [
+            ("type", ctypes.c_uint32),
+            ("size", ctypes.c_uint32),
+            ("adapterId", LUID),
+            ("id", ctypes.c_uint32),
+        ]
 
     class DISPLAYCONFIG_SOURCE_DEVICE_NAME(ctypes.Structure):
-        _fields_ = [('header', DISPLAYCONFIG_DEVICE_INFO_HEADER),
-                    ('viewGdiDeviceName', ctypes.c_wchar * 32)]
+        _fields_ = [
+            ("header", DISPLAYCONFIG_DEVICE_INFO_HEADER),
+            ("viewGdiDeviceName", ctypes.c_wchar * 32),
+        ]
 
     class DISPLAYCONFIG_TARGET_DEVICE_NAME(ctypes.Structure):
-        _fields_ = [('header', DISPLAYCONFIG_DEVICE_INFO_HEADER),
-                    ('flags', ctypes.c_uint32), ('outputTechnology', ctypes.c_uint32),
-                    ('edidManufactureId', ctypes.c_uint16), ('edidProductCodeId', ctypes.c_uint16),
-                    ('connectorInstance', ctypes.c_uint32),
-                    ('monitorFriendlyDeviceName', ctypes.c_wchar * 64),
-                    ('monitorDevicePath', ctypes.c_wchar * 128)]
-
+        _fields_ = [
+            ("header", DISPLAYCONFIG_DEVICE_INFO_HEADER),
+            ("flags", ctypes.c_uint32),
+            ("outputTechnology", ctypes.c_uint32),
+            ("edidManufactureId", ctypes.c_uint16),
+            ("edidProductCodeId", ctypes.c_uint16),
+            ("connectorInstance", ctypes.c_uint32),
+            ("monitorFriendlyDeviceName", ctypes.c_wchar * 64),
+            ("monitorDevicePath", ctypes.c_wchar * 128),
+        ]
 
     windll.kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    windll.kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-    windll.kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    windll.kernel32.Process32FirstW.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(PROCESSENTRY32W),
+    ]
+    windll.kernel32.Process32NextW.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(PROCESSENTRY32W),
+    ]
     windll.kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    windll.user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+    windll.user32.GetMonitorInfoW.argtypes = [
+        wintypes.HMONITOR,
+        ctypes.POINTER(MONITORINFO),
+    ]
 
 # ── Settings ──────────────────────────────────────────────────────────────────
-APP_EXE_PATH  = getattr(settings, 'appEXEPath',        '')
-APP_EXE_NAME  = getattr(settings, 'appEXEName',        '')
+APP_EXE_PATH = getattr(settings, "appEXEPath", "")
+APP_EXE_NAME = getattr(settings, "appEXEName", "")
 # Command-line arguments passed to APP_EXE_NAME when guard.py launches it
 # (not used for the Chrome-kiosk case, which has its own hardcoded flags).
 # Expected as a list (e.g. ["-fullscreen", "-vrmode"]) since an app can
 # need more than one; a bare string is also accepted and treated as a
 # single argument, in case someone sets it that way by mistake.
-_app_exe_param_raw = getattr(settings, 'appEXEParam', [])
-APP_EXE_PARAMS = [_app_exe_param_raw] if isinstance(_app_exe_param_raw, str) else list(_app_exe_param_raw)
-crash_path    = getattr(settings, 'crashPath',         'crash.log')
-logo_brand    = getattr(settings, 'logoBrand',         'neuronic.png')
+_app_exe_param_raw = getattr(settings, "appEXEParam", [])
+APP_EXE_PARAMS = (
+    [_app_exe_param_raw]
+    if isinstance(_app_exe_param_raw, str)
+    else list(_app_exe_param_raw)
+)
+crash_path = getattr(settings, "crashPath", "crash.log")
+logo_brand = getattr(settings, "logoBrand", "neuronic.png")
 
-desktop_color = getattr(settings, 'desktopColor',      RGB(0, 0, 0)) if _IS_WIN else None
-reset_desktop = getattr(settings, 'resetDesktopColor', RGB(0, 0, 0)) if _IS_WIN else None
+desktop_color = getattr(settings, "desktopColor", RGB(0, 0, 0)) if _IS_WIN else None
+reset_desktop = (
+    getattr(settings, "resetDesktopColor", RGB(0, 0, 0)) if _IS_WIN else None
+)
 
 # Background color for the no-app lock window (see show_lock_window()) - a
 # Tk color string, e.g. "#403a7a" or a name like "black".
-lock_screen_color = getattr(settings, 'lockScreenColor', '#403a7a')
+lock_screen_color = getattr(settings, "lockScreenColor", "#403a7a")
 
 # Keep a start screen (restartMessage) up on every display while the app
 # runs (Windows only), at the bottom of the window stack: it only hides
 # the desktop, so while the app is crashed/restarting you see the message
 # instead. The app, OBS and any other window stay in front of it.
-lock_behind_app = bool(getattr(settings, 'lockBehindApp', True))
+lock_behind_app = bool(getattr(settings, "lockBehindApp", True))
 
 # Optional text shown under the start screen's animation (start_screen.py),
 # and its color. Blank = animation only.
-restart_message       = getattr(settings, 'restartMessage', '')
-restart_message_color = getattr(settings, 'restartMessageColor', 'white')
+restart_message = getattr(settings, "restartMessage", "")
+restart_message_color = getattr(settings, "restartMessageColor", "white")
 
 # If no app is configured at all, guard.py just locks the desktop behind
 # the logo (see initApp()) with nothing to launch/monitor - not an error
@@ -169,7 +221,7 @@ NO_APP_CONFIGURED = not APP_EXE_NAME
 # been on screen for this many seconds (minimized and won't come back,
 # crashed leaving the process behind...), guard.py kills and restarts it.
 # Also the time a newly started app gets to open its window. 0 = off.
-APP_WINDOW_TIMEOUT = int(getattr(settings, 'appWindowTimeout', 60))
+APP_WINDOW_TIMEOUT = int(getattr(settings, "appWindowTimeout", 60))
 
 # Windows: if set, the app counts as "ready" once one of its windows has a
 # title containing this text (e.g. "LICM TV Studio Record"). If it isn't
@@ -177,32 +229,38 @@ APP_WINDOW_TIMEOUT = int(getattr(settings, 'appWindowTimeout', 60))
 # window, e.g. because OBS's virtual camera didn't start - guard.py
 # restarts OBS (if startObs) and the app. Gives up after 3 tries in a row,
 # so a real fault doesn't make it restart forever. Blank = off.
-APP_READY_TITLE   = str(getattr(settings, 'appReadyWindowTitle', '') or '').strip()
-APP_READY_TIMEOUT = int(getattr(settings, 'appReadyTimeout', 180))
-APP_READY_TRIES   = 3
+APP_READY_TITLE = str(getattr(settings, "appReadyWindowTitle", "") or "").strip()
+APP_READY_TIMEOUT = int(getattr(settings, "appReadyTimeout", 180))
+APP_READY_TRIES = 3
 
 # Windows: keep the keyboard focus on the app. Every second, if any other
 # window has it (OBS, a script's console window, the desktop...), guard
 # gives it back to the app's main window, so keyboard input always reaches
 # the app. Programs in appKeepFocusExcept (Task Manager by default) are
 # left alone. Stop the exhibit with Ctrl+Shift+S to use the PC. False = off.
-APP_KEEP_FOCUS = bool(getattr(settings, 'appKeepFocus', True))
-APP_KEEP_FOCUS_EXCEPT = {n.lower() for n in getattr(settings, 'appKeepFocusExcept', ['Taskmgr.exe'])}
+APP_KEEP_FOCUS = bool(getattr(settings, "appKeepFocus", True))
+APP_KEEP_FOCUS_EXCEPT = {
+    n.lower() for n in getattr(settings, "appKeepFocusExcept", ["Taskmgr.exe"])
+}
 
 _script_dir = os.path.dirname(os.path.abspath(__file__))
 logging.basicConfig(
     filename=os.path.join(_script_dir, crash_path),
-    filemode='w', level=logging.INFO,
+    filemode="w",
+    level=logging.INFO,
 )
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+
 def kill_app():
     if not APP_EXE_NAME:
         return
     if _IS_WIN:
         os.system(f'taskkill /im "{APP_EXE_NAME}" /f >nul 2>&1')
     else:
-        subprocess.run(['pkill', '-f', APP_EXE_NAME], capture_output=True)
+        subprocess.run(["pkill", "-f", APP_EXE_NAME], capture_output=True)
+
 
 def kill_pulse():
     # pulse.py runs as its own separate `python pulse.py` process (started
@@ -217,12 +275,14 @@ def kill_pulse():
         )
         os.system(f'powershell -NoProfile -Command "{ps_cmd}" >nul 2>&1')
     else:
-        subprocess.run(['pkill', '-f', 'pulse.py'], capture_output=True)
+        subprocess.run(["pkill", "-f", "pulse.py"], capture_output=True)
+
 
 def _wait_for_keypress():
     if _IS_WIN:
         try:
             import msvcrt
+
             msvcrt.getch()
             return
         except Exception:
@@ -231,6 +291,7 @@ def _wait_for_keypress():
         input()
     except Exception:
         pass
+
 
 def check_app_exists():
     """Verify the app configured via appEXEPath/appEXEName is actually
@@ -242,7 +303,7 @@ def check_app_exists():
     if NO_APP_CONFIGURED:
         return True
 
-    is_chrome = 'Chrome' in APP_EXE_PATH or 'chrome' in APP_EXE_PATH
+    is_chrome = "Chrome" in APP_EXE_PATH or "chrome" in APP_EXE_PATH
     if is_chrome:
         return True
 
@@ -250,18 +311,19 @@ def check_app_exists():
     if os.path.isfile(path):
         return True
 
-    print('=' * 70)
-    print('ERROR: Application not found:')
-    print(f'  {path}')
-    print('Check appEXEPath and appEXEName in settings.py.')
-    print('=' * 70)
-    print('Press any key to exit...')
+    print("=" * 70)
+    print("ERROR: Application not found:")
+    print(f"  {path}")
+    print("Check appEXEPath and appEXEName in settings.py.")
+    print("=" * 70)
+    print("Press any key to exit...")
     _wait_for_keypress()
 
     # pulse.py is started separately (before guard.py, per launch.cmd) and
     # would otherwise keep monitoring/reporting for an app that never runs.
     kill_pulse()
     return False
+
 
 def _pids_named(exe_name):
     """PIDs of every running process whose image name is exe_name. Uses a
@@ -310,27 +372,42 @@ def _monitor_rects():
     primary first (device is e.g. '\\\\.\\DISPLAY2'). Falls back to just the
     primary screen if enumeration fails."""
     from ctypes import wintypes
+
     user32 = windll.user32
     rects = []
-    MonitorEnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC,
-                                         ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+    MonitorEnumProc = ctypes.WINFUNCTYPE(
+        wintypes.BOOL,
+        wintypes.HMONITOR,
+        wintypes.HDC,
+        ctypes.POINTER(wintypes.RECT),
+        wintypes.LPARAM,
+    )
 
     def _cb(hmon, _hdc, _rect, _):
         info = MONITORINFO()
         info.cbSize = ctypes.sizeof(MONITORINFO)
         if user32.GetMonitorInfoW(hmon, byref(info)):
             r = info.rcMonitor
-            rects.append((r.left, r.top, r.right - r.left, r.bottom - r.top,
-                          bool(info.dwFlags & 1),  # MONITORINFOF_PRIMARY
-                          info.szDevice))
+            rects.append(
+                (
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    bool(info.dwFlags & 1),  # MONITORINFOF_PRIMARY
+                    info.szDevice,
+                )
+            )
         return True
 
     try:
         user32.EnumDisplayMonitors(None, None, MonitorEnumProc(_cb), 0)
     except Exception as e:
-        print(f'Could not list displays ({e}) - covering the main one only.')
+        print(f"Could not list displays ({e}) - covering the main one only.")
     if not rects:
-        rects = [(0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1), True, '')]
+        rects = [
+            (0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1), True, "")
+        ]
     rects.sort(key=lambda r: not r[4])
     return rects
 
@@ -342,22 +419,29 @@ def _display_names():
     try:
         user32 = windll.user32
         n_paths, n_modes = ctypes.c_uint32(), ctypes.c_uint32()
-        if user32.GetDisplayConfigBufferSizes(2, byref(n_paths), byref(n_modes)):  # QDC_ONLY_ACTIVE_PATHS
+        # QDC_ONLY_ACTIVE_PATHS
+        if user32.GetDisplayConfigBufferSizes(2, byref(n_paths), byref(n_modes)):
             return names
         paths = (DISPLAYCONFIG_PATH_INFO * n_paths.value)()
         modes = (DISPLAYCONFIG_MODE_INFO * n_modes.value)()
-        if user32.QueryDisplayConfig(2, byref(n_paths), paths, byref(n_modes), modes, None):
+        if user32.QueryDisplayConfig(
+            2, byref(n_paths), paths, byref(n_modes), modes, None
+        ):
             return names
-        for path in paths[:n_paths.value]:
+        for path in paths[: n_paths.value]:
             src = DISPLAYCONFIG_SOURCE_DEVICE_NAME()
             src.header.type, src.header.size = 1, ctypes.sizeof(src)  # GET_SOURCE_NAME
             src.header.adapterId, src.header.id = path.srcAdapter, path.srcId
             tgt = DISPLAYCONFIG_TARGET_DEVICE_NAME()
             tgt.header.type, tgt.header.size = 2, ctypes.sizeof(tgt)  # GET_TARGET_NAME
             tgt.header.adapterId, tgt.header.id = path.tgtAdapter, path.tgtId
-            if (user32.DisplayConfigGetDeviceInfo(byref(src)) == 0 and
-                    user32.DisplayConfigGetDeviceInfo(byref(tgt)) == 0):
-                names[src.viewGdiDeviceName] = tgt.monitorFriendlyDeviceName or '(unnamed)'
+            if (
+                user32.DisplayConfigGetDeviceInfo(byref(src)) == 0
+                and user32.DisplayConfigGetDeviceInfo(byref(tgt)) == 0
+            ):
+                names[src.viewGdiDeviceName] = (
+                    tgt.monitorFriendlyDeviceName or "(unnamed)"
+                )
     except Exception:
         pass
     return names
@@ -365,21 +449,21 @@ def _display_names():
 
 def _describe_display(rect, names):
     x, y, w, h, primary, device = rect
-    label = names.get(device) or device.replace('\\\\.\\', '') or 'display'
-    short = device.replace('\\\\.\\', '')
+    label = names.get(device) or device.replace("\\\\.\\", "") or "display"
+    short = device.replace("\\\\.\\", "")
     if short and short != label:
-        label += f' ({short})'
-    return f'{label} {w}x{h} at {x},{y}' + (', main display' if primary else '')
+        label += f" ({short})"
+    return f"{label} {w}x{h} at {x},{y}" + (", main display" if primary else "")
 
 
 def log_display_changes(old, new):
     names = _display_names()
     for rect in old:
         if rect not in new:
-            print(f'  Display gone:  {_describe_display(rect, names)}')
+            print(f"  Display gone:  {_describe_display(rect, names)}")
     for rect in new:
         if rect not in old:
-            print(f'  Display added: {_describe_display(rect, names)}')
+            print(f"  Display added: {_describe_display(rect, names)}")
 
 
 def _zorder_around_desktop(ours):
@@ -394,37 +478,38 @@ def _zorder_around_desktop(ours):
       desktops     - the desktop's visible windows
       ours_behind  - True if any of our windows is behind the desktop"""
     from ctypes import wintypes
+
     user32 = windll.user32
     user32.GetWindowLongW.argtypes = [wintypes.HWND, c_int]
     user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, c_int]
     user32.IsIconic.argtypes = [wintypes.HWND]
     ours = set(ours)
-    found = {'lowest_above': 0, 'hidden': [], 'desktops': [], 'ours_behind': False}
+    found = {"lowest_above": 0, "hidden": [], "desktops": [], "ours_behind": False}
     cls = ctypes.create_unicode_buffer(64)
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def _cb(hwnd, _):
         if hwnd in ours:
-            if found['desktops']:
-                found['ours_behind'] = True
+            if found["desktops"]:
+                found["ours_behind"] = True
             return True
         if not user32.IsWindowVisible(hwnd):
             return True
         user32.GetClassNameW(hwnd, cls, 64)
-        if cls.value in ('Progman', 'WorkerW'):
-            found['desktops'].append(hwnd)
+        if cls.value in ("Progman", "WorkerW"):
+            found["desktops"].append(hwnd)
             return True
         if user32.GetWindowLongW(hwnd, -20) & 0x8 or user32.IsIconic(hwnd):
-            return True   # always-on-top, or minimized
+            return True  # always-on-top, or minimized
         r = wintypes.RECT()
         user32.GetWindowRect(hwnd, byref(r))
         if r.right - r.left <= 0 or r.bottom - r.top <= 0:
             return True
-        if found['desktops']:
-            found['hidden'].append(hwnd)
+        if found["desktops"]:
+            found["hidden"].append(hwnd)
         else:
-            found['lowest_above'] = hwnd
+            found["lowest_above"] = hwnd
         return True
 
     user32.EnumWindows(_cb, 0)
@@ -461,9 +546,16 @@ def show_lock_window(quit_event, behind_app=False, on_ready=None):
 
     _make_dpi_aware()
     user32 = windll.user32
-    user32.GetAncestor.restype = wintypes.HWND       # 64-bit-safe handles
-    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, c_int,
-                                    c_int, c_int, c_int, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND  # 64-bit-safe handles
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        c_int,
+        c_int,
+        c_int,
+        c_int,
+        wintypes.UINT,
+    ]
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.GetWindowLongW.argtypes = [wintypes.HWND, c_int]
     user32.SetWindowLongW.argtypes = [wintypes.HWND, c_int, ctypes.c_long]
@@ -474,15 +566,22 @@ def show_lock_window(quit_event, behind_app=False, on_ready=None):
 
     image = None
     if not behind_app:
-        logo_path = os.path.join(_script_dir, 'logo', logo_brand)
+        logo_path = os.path.join(_script_dir, "logo", logo_brand)
         if os.path.isfile(logo_path):
             try:
                 image = tk.PhotoImage(file=logo_path)
             except Exception as e:
-                print(f'Could not load logo image {logo_path}: {e}')
+                print(f"Could not load logo image {logo_path}: {e}")
 
-    state = {'monitors': [], 'tops': [], 'hwnds': [], 'screens': [],
-             'app_hwnd': 0, 'ticks': 0, 'was_behind': False}
+    state = {
+        "monitors": [],
+        "tops": [],
+        "hwnds": [],
+        "screens": [],
+        "app_hwnd": 0,
+        "ticks": 0,
+        "was_behind": False,
+    }
     t0 = time.monotonic()
     if behind_app:
         import start_screen
@@ -492,80 +591,107 @@ def show_lock_window(quit_event, behind_app=False, on_ready=None):
         # - nobody can see the screen otherwise, so don't spend CPU on it.
         if quit_event.is_set():
             return
-        if not state['app_hwnd']:
+        if not state["app_hwnd"]:
             t = time.monotonic() - t0
-            for screen in state['screens']:
+            for screen in state["screens"]:
                 screen.draw(t)
-        root.after(int(1000 / start_screen.FPS) if not state['app_hwnd'] else 500, _animate)
+        root.after(
+            int(1000 / start_screen.FPS) if not state["app_hwnd"] else 500, _animate
+        )
 
     first_build = [True]
 
     def _build():
-        for top in state['tops']:
+        for top in state["tops"]:
             top.destroy()
-        state['monitors'] = _monitor_rects()
-        state['tops'], state['hwnds'], state['screens'] = [], [], []
-        for x, y, w, h, primary, _device in state['monitors']:
+        state["monitors"] = _monitor_rects()
+        state["tops"], state["hwnds"], state["screens"] = [], [], []
+        for x, y, w, h, primary, _device in state["monitors"]:
             top = tk.Toplevel(root)
             top.overrideredirect(True)
             top.configure(bg=lock_screen_color)
-            top.geometry(f'{w}x{h}+{x}+{y}')  # '+-1920' = x of -1920 (a '-' alone means from the right)
+            # '+-1920' = x of -1920 (a '-' alone means from the right)
+            top.geometry(f"{w}x{h}+{x}+{y}")
             if behind_app:
                 # Only ever seen while the app is down: the animated start
                 # screen (see start_screen.py), with restartMessage under it.
-                canvas = tk.Canvas(top, width=w, height=h, bg=lock_screen_color,
-                                   highlightthickness=0, bd=0)
+                canvas = tk.Canvas(
+                    top,
+                    width=w,
+                    height=h,
+                    bg=lock_screen_color,
+                    highlightthickness=0,
+                    bd=0,
+                )
                 canvas.place(x=0, y=0)
-                screen = start_screen.TkStartScreen(canvas, w, h, lock_screen_color,
-                                                    restart_message, restart_message_color)
+                screen = start_screen.TkStartScreen(
+                    canvas,
+                    w,
+                    h,
+                    lock_screen_color,
+                    restart_message,
+                    restart_message_color,
+                )
                 screen.draw(time.monotonic() - t0)
-                state['screens'].append(screen)
+                state["screens"].append(screen)
             else:
-                top.attributes('-topmost', True)
-                label = tk.Label(top, bg=lock_screen_color,
-                                 image=image if (image and primary) else None)
+                top.attributes("-topmost", True)
+                label = tk.Label(
+                    top,
+                    bg=lock_screen_color,
+                    image=image if (image and primary) else None,
+                )
                 label.image = image  # keep a reference - PhotoImage is GC'd otherwise
-                label.place(relx=0.5, rely=0.5, anchor='center')
+                label.place(relx=0.5, rely=0.5, anchor="center")
             top.update_idletasks()
-            hwnd = user32.GetAncestor(top.winfo_id(), 2)  # GA_ROOT: the real top-level
+            # GA_ROOT: the real top-level
+            hwnd = user32.GetAncestor(top.winfo_id(), 2)
             if behind_app:
                 # WS_EX_NOACTIVATE (clicks don't raise it) | WS_EX_TOOLWINDOW (no Alt+Tab)
                 exstyle = user32.GetWindowLongW(hwnd, -20)
                 user32.SetWindowLongW(hwnd, -20, exstyle | 0x08000000 | 0x00000080)
-            state['tops'].append(top)
-            state['hwnds'].append(hwnd)
-        print(f'Lock screen covering {len(state["monitors"])} display(s)'
-              + (', behind all other windows.' if behind_app else '.'))
+            state["tops"].append(top)
+            state["hwnds"].append(hwnd)
+        print(
+            f"Lock screen covering {len(state['monitors'])} display(s)"
+            + (", behind all other windows." if behind_app else ".")
+        )
         if first_build[0]:
             first_build[0] = False
             names = _display_names()
-            for rect in state['monitors']:
-                print(f'  Display: {_describe_display(rect, names)}')
+            for rect in state["monitors"]:
+                print(f"  Display: {_describe_display(rect, names)}")
 
     def _send_to_bottom():
         """Keep our windows just above the desktop: below every other
         window, but never behind the desktop itself."""
-        ours = state['hwnds']
+        ours = state["hwnds"]
         z = _zorder_around_desktop(ours)
-        if z['hidden']:
+        if z["hidden"]:
             # Something (e.g. "Show desktop", Win+D) brought the desktop in
             # front of open windows - the app, OBS projectors... Put the
             # desktop back at the bottom, so they're visible again, and go
             # just below the lowest of them.
-            if not state['was_behind']:
-                print(f'The desktop came in front of {len(z["hidden"])} window(s) '
-                      f'(e.g. "{_window_title(z["hidden"][0])}") - sending it back to the bottom.')
-            state['was_behind'] = True
-            for desk in z['desktops']:
+            if not state["was_behind"]:
+                print(
+                    f"The desktop came in front of {len(z['hidden'])} window(s) "
+                    f'(e.g. "{_window_title(z["hidden"][0])}") - sending it back to the bottom.'
+                )
+            state["was_behind"] = True
+            for desk in z["desktops"]:
                 # ASYNCWINDOWPOS: Explorer's window - don't wait for it.
-                user32.SetWindowPos(desk, 1, 0, 0, 0, 0, SWP_FLAGS | 0x4000)  # HWND_BOTTOM
-            user32.SetWindowPos(ours[0], z['hidden'][-1], 0, 0, 0, 0, SWP_FLAGS)
+                user32.SetWindowPos(
+                    desk, 1, 0, 0, 0, 0, SWP_FLAGS | 0x4000
+                )  # HWND_BOTTOM
+            user32.SetWindowPos(ours[0], z["hidden"][-1], 0, 0, 0, 0, SWP_FLAGS)
         else:
-            if z['ours_behind'] and not state['was_behind']:
-                print('Start screen was behind the desktop - moving it back in front of it.')
-            state['was_behind'] = z['ours_behind']
-            if z['lowest_above']:
-                user32.SetWindowPos(ours[0], z['lowest_above'], 0, 0, 0, 0, SWP_FLAGS)
+            if z["ours_behind"] and not state["was_behind"]:
+                print(
+                    "Start screen was behind the desktop - moving it back in front of it."
+                )
+            state["was_behind"] = z["ours_behind"]
+            if z["lowest_above"]:
+                user32.SetWindowPos(ours[0], z["lowest_above"], 0, 0, 0, 0, SWP_FLAGS)
             else:
                 # No open window anywhere (all minimized, e.g. after
                 # "Show desktop"): go to the front of the normal windows,
@@ -579,33 +705,33 @@ def show_lock_window(quit_event, behind_app=False, on_ready=None):
         # the start screen showing, so keep it animating.
         windows, _minimized = _app_windows(_pids_named(APP_EXE_NAME))
         app_hwnd = windows[0] if windows else 0
-        if app_hwnd and app_hwnd != state['app_hwnd']:
+        if app_hwnd and app_hwnd != state["app_hwnd"]:
             print(f'App window up ("{_window_title(app_hwnd)}").')
             # New app window (first start or a restart): try to give it
             # focus. Windows may refuse - harmless, it's still in front.
             user32.SetForegroundWindow(app_hwnd)
-        elif not app_hwnd and state['app_hwnd']:
-            print('App window gone - showing the start screen.')
-        state['app_hwnd'] = app_hwnd
+        elif not app_hwnd and state["app_hwnd"]:
+            print("App window gone - showing the start screen.")
+        state["app_hwnd"] = app_hwnd
 
     def _poll():
         if quit_event.is_set():
             root.destroy()
             return
-        state['ticks'] += 1
+        state["ticks"] += 1
         try:
             hide_taskbars()
-            if state['ticks'] % 5 == 0:
+            if state["ticks"] % 5 == 0:
                 current = _monitor_rects()
-                if current != state['monitors']:
-                    print('Displays changed - rebuilding the lock screen.')
-                    log_display_changes(state['monitors'], current)
+                if current != state["monitors"]:
+                    print("Displays changed - rebuilding the lock screen.")
+                    log_display_changes(state["monitors"], current)
                     _build()
             if behind_app:
                 _send_to_bottom()
                 _watch_app()
         except Exception as e:
-            print(f'Lock screen update failed: {e}')
+            print(f"Lock screen update failed: {e}")
         root.after(1000, _poll)
 
     def _ready():
@@ -619,45 +745,56 @@ def show_lock_window(quit_event, behind_app=False, on_ready=None):
     root.after(200, _ready)
     root.mainloop()
 
+
 # How the logo wallpaper is placed on the desktop. Windows otherwise reuses
 # whatever "fit" was last chosen in Settings -> Personalization -> Background,
 # and with Tile/Span it's pinned to the top-left, so the logo lands off-center.
 # Optional setting: logoWallpaperStyle = "fit" | "center" | "fill" | "stretch".
-_WALLPAPER_STYLES = {           # (WallpaperStyle, TileWallpaper) in HKCU\Control Panel\Desktop
-    'center':  ('0',  '0'),
-    'stretch': ('2',  '0'),
-    'fit':     ('6',  '0'),
-    'fill':    ('10', '0'),
+_WALLPAPER_STYLES = {  # (WallpaperStyle, TileWallpaper) in HKCU\Control Panel\Desktop
+    "center": ("0", "0"),
+    "stretch": ("2", "0"),
+    "fit": ("6", "0"),
+    "fill": ("10", "0"),
 }
-_prev_wallpaper_style = None    # what the PC had before guard.py changed it
+_prev_wallpaper_style = None  # what the PC had before guard.py changed it
+
 
 def _write_wallpaper_style(values):
     import winreg
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Control Panel\Desktop', 0,
-                        winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+
+    with winreg.OpenKey(
+        winreg.HKEY_CURRENT_USER,
+        r"Control Panel\Desktop",
+        0,
+        winreg.KEY_READ | winreg.KEY_SET_VALUE,
+    ) as key:
         prev = []
-        for name in ('WallpaperStyle', 'TileWallpaper'):
+        for name in ("WallpaperStyle", "TileWallpaper"):
             try:
                 prev.append(winreg.QueryValueEx(key, name)[0])
             except FileNotFoundError:
                 prev.append(None)
-        for name, value in zip(('WallpaperStyle', 'TileWallpaper'), values):
+        for name, value in zip(("WallpaperStyle", "TileWallpaper"), values):
             if value is not None:
                 winreg.SetValueEx(key, name, 0, winreg.REG_SZ, str(value))
     return tuple(prev)
+
 
 def set_logo_wallpaper_style():
     """Set the wallpaper placement for the logo (default: fit = centered,
     whole image visible). Remembers the previous placement for restore."""
     global _prev_wallpaper_style
-    key = str(getattr(settings, 'logoWallpaperStyle', 'fit')).strip().lower()
-    style = _WALLPAPER_STYLES.get(key, _WALLPAPER_STYLES['fit'])
+    key = str(getattr(settings, "logoWallpaperStyle", "fit")).strip().lower()
+    style = _WALLPAPER_STYLES.get(key, _WALLPAPER_STYLES["fit"])
     try:
         prev = _write_wallpaper_style(style)
         if _prev_wallpaper_style is None:
             _prev_wallpaper_style = prev
     except Exception as e:
-        print(f'Could not set wallpaper style ({e}) - using the current Windows setting.')
+        print(
+            f"Could not set wallpaper style ({e}) - using the current Windows setting."
+        )
+
 
 def restore_wallpaper_style():
     global _prev_wallpaper_style
@@ -666,43 +803,54 @@ def restore_wallpaper_style():
     try:
         _write_wallpaper_style(_prev_wallpaper_style)
     except Exception as e:
-        print(f'Could not restore wallpaper style ({e}).')
+        print(f"Could not restore wallpaper style ({e}).")
     _prev_wallpaper_style = None
 
+
 def getWallpaper():
-    bg = os.path.join(_script_dir, 'background')
+    bg = os.path.join(_script_dir, "background")
     files = os.listdir(bg) if os.path.isdir(bg) else []
-    return os.path.join(bg, files[0]) if files else ''
+    return os.path.join(bg, files[0]) if files else ""
+
 
 def restore_desktop():
     if _IS_WIN:
-        ctypes.windll.user32.SetSysColors(1, byref(c_int(1)), byref(c_int(reset_desktop)))
+        ctypes.windll.user32.SetSysColors(
+            1, byref(c_int(1)), byref(c_int(reset_desktop))
+        )
         restore_wallpaper_style()  # before setting the wallpaper, so it applies
         wp = getWallpaper()
         if wp:
             ctypes.windll.user32.SystemParametersInfoW(20, 0, wp, 3)
         show_taskbars()
 
+
 def _taskbars():
     """Every taskbar window: the main one (Shell_TrayWnd) plus one
     Shell_SecondaryTrayWnd per extra display when Windows shows the
     taskbar on all displays."""
     from ctypes import wintypes
+
     user32 = windll.user32
     user32.FindWindowExW.restype = wintypes.HWND
-    user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND,
-                                     wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.FindWindowExW.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+    ]
     bars = []
-    main = user32.FindWindowExW(None, None, 'Shell_TrayWnd', None)
+    main = user32.FindWindowExW(None, None, "Shell_TrayWnd", None)
     if main:
         bars.append(main)
     hwnd = None
     while True:
-        hwnd = user32.FindWindowExW(None, hwnd, 'Shell_SecondaryTrayWnd', None)
+        hwnd = user32.FindWindowExW(None, hwnd, "Shell_SecondaryTrayWnd", None)
         if not hwnd:
             break
         bars.append(hwnd)
     return bars
+
 
 def hide_taskbars():
     """Hide every taskbar that's showing. Called at start and then
@@ -711,6 +859,7 @@ def hide_taskbars():
     if not _IS_WIN:
         return
     from ctypes import wintypes
+
     user32 = windll.user32
     user32.IsWindowVisible.argtypes = [wintypes.HWND]
     user32.ShowWindowAsync.argtypes = [wintypes.HWND, c_int]
@@ -720,13 +869,18 @@ def hide_taskbars():
             # ShowWindow would freeze guard until it answers.
             user32.ShowWindowAsync(bar, 0)  # SW_HIDE
 
+
 def show_taskbars():
     from ctypes import wintypes
+
     windll.user32.ShowWindow.argtypes = [wintypes.HWND, c_int]
     for bar in _taskbars():
         windll.user32.ShowWindow(bar, 5)  # SW_SHOW
 
+
 # ── Init ──────────────────────────────────────────────────────────────────────
+
+
 def log_boot_time():
     """Log when the computer last started, so a reboot is easy to tell
     apart from Launch simply being run again."""
@@ -735,16 +889,17 @@ def log_boot_time():
             windll.kernel32.GetTickCount64.restype = ctypes.c_uint64
             uptime = windll.kernel32.GetTickCount64() / 1000
         else:
-            with open('/proc/uptime') as f:
+            with open("/proc/uptime") as f:
                 uptime = float(f.read().split()[0])
     except Exception as e:
-        print(f'Could not read when the computer started: {e}')
+        print(f"Could not read when the computer started: {e}")
         return
-    booted = datetime.fromtimestamp(time.time() - uptime).strftime('%Y-%m-%d %H:%M')
+    booted = datetime.fromtimestamp(time.time() - uptime).strftime("%Y-%m-%d %H:%M")
     mins = int(uptime // 60)
-    ago = f'{mins} min' if mins < 120 else f'{mins // 60} h {mins % 60} min'
-    note = ' - this start follows a reboot' if uptime < 10 * 60 else ''
-    print(f'Computer started {booted} ({ago} ago){note}.')
+    ago = f"{mins} min" if mins < 120 else f"{mins // 60} h {mins % 60} min"
+    note = " - this start follows a reboot" if uptime < 10 * 60 else ""
+    print(f"Computer started {booted} ({ago} ago){note}.")
+
 
 def initApp():
     initApp.isStarted = False
@@ -754,33 +909,40 @@ def initApp():
         initApp.consoleBarHandler = ctypes.windll.kernel32.GetConsoleWindow()
         hide_taskbars()
         windll.user32.ShowWindow(initApp.consoleBarHandler, 0)
-        ctypes.windll.user32.SetSysColors(1, byref(c_int(1)), byref(c_int(desktop_color)))
-        logo_path = os.path.join(_script_dir, 'logo', logo_brand)
+        ctypes.windll.user32.SetSysColors(
+            1, byref(c_int(1)), byref(c_int(desktop_color))
+        )
+        logo_path = os.path.join(_script_dir, "logo", logo_brand)
         set_logo_wallpaper_style()  # must come before SystemParametersInfoW to take effect
         ctypes.windll.user32.SystemParametersInfoW(20, 0, logo_path, 3)
     if NO_APP_CONFIGURED:
-        print('No app configured (appEXEName is blank) - showing logo, desktop locked.')
-        print('Press Ctrl+Shift+S to unlock and exit.')
+        print("No app configured (appEXEName is blank) - showing logo, desktop locked.")
+        print("Press Ctrl+Shift+S to unlock and exit.")
     else:
-        print('Checking status periodically...')
+        print("Checking status periodically...")
+
 
 # ── App monitor ───────────────────────────────────────────────────────────────
+
+
 def getTasks(name):
     """Linux/macOS: the app's process list from pgrep, or '' if it isn't
     running. (Windows uses _pids_named() / _app_windows() instead.)"""
     try:
-        result = subprocess.run(['pgrep', '-f', name], capture_output=True, text=True)
+        result = subprocess.run(["pgrep", "-f", name], capture_output=True, text=True)
         if result.returncode == 0:
             return result.stdout.strip()
     except Exception:
         pass
-    return ''
+    return ""
+
 
 def _app_windows(pids):
     """(shown, minimized): the app's visible, non-empty top-level windows
     (always-on-top ones included), split into those actually on screen and
     those minimized."""
     from ctypes import wintypes
+
     user32 = windll.user32
     user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user32.IsIconic.argtypes = [wintypes.HWND]
@@ -806,78 +968,92 @@ def _app_windows(pids):
     user32.EnumWindows(_cb, 0)
     return shown, minimized
 
+
 # Windows exit codes that mean the app crashed, with a plain description.
 _CRASH_CODES = {
-    0xC0000005: 'access violation',
-    0xC0000409: 'stack buffer overrun / fail-fast',
-    0xC00000FD: 'stack overflow',
-    0xC0000374: 'heap corruption',
-    0xC000001D: 'illegal instruction',
-    0xC0000094: 'integer divide by zero',
-    0xC0000135: 'missing DLL',
-    0xC0000142: 'DLL failed to initialise',
-    0xC000041D: 'unhandled exception in a callback',
-    0x80000003: 'breakpoint',
-    0xE0434352: 'unhandled .NET exception',
+    0xC0000005: "access violation",
+    0xC0000409: "stack buffer overrun / fail-fast",
+    0xC00000FD: "stack overflow",
+    0xC0000374: "heap corruption",
+    0xC000001D: "illegal instruction",
+    0xC0000094: "integer divide by zero",
+    0xC0000135: "missing DLL",
+    0xC0000142: "DLL failed to initialise",
+    0xC000041D: "unhandled exception in a callback",
+    0x80000003: "breakpoint",
+    0xE0434352: "unhandled .NET exception",
 }
+
 
 def _short_exit(code):
     """Short form of describe_exit() for PulseBoard, e.g. "crash 0xC0000005"."""
     if code is None:
-        return 'exit code unknown'
+        return "exit code unknown"
     u = code & 0xFFFFFFFF
     if u >= 0xC0000000 or u in _CRASH_CODES:
-        return f'crash 0x{u:08X}'
-    return f'exit {code}'
+        return f"crash 0x{u:08X}"
+    return f"exit {code}"
+
 
 def describe_exit(code):
     """A plain-English guess at why the app exited, from its exit code."""
     if code is None:
-        return 'exit code unknown'
+        return "exit code unknown"
     u = code & 0xFFFFFFFF
     if u == 0:
-        return 'exit code 0 - it closed normally (the app quit itself, e.g. its own quit key or Alt+F4)'
+        return "exit code 0 - it closed normally (the app quit itself, e.g. its own quit key or Alt+F4)"
     if u == 1:
-        return 'exit code 1 - usually a forced kill (Task Manager / taskkill), or the app reporting an error'
+        return "exit code 1 - usually a forced kill (Task Manager / taskkill), or the app reporting an error"
     if u in _CRASH_CODES:
-        return f'exit code 0x{u:08X} - CRASHED ({_CRASH_CODES[u]})'
+        return f"exit code 0x{u:08X} - CRASHED ({_CRASH_CODES[u]})"
     if u >= 0xC0000000:
-        return f'exit code 0x{u:08X} - CRASHED (Windows error code)'
-    return f'exit code {code}'
+        return f"exit code 0x{u:08X} - CRASHED (Windows error code)"
+    return f"exit code {code}"
+
 
 def start_app():
     """Start the app. Returns the Popen handle (so its exit code can be
     logged later), or None for Chrome, which is started via the shell."""
-    is_chrome = 'Chrome' in APP_EXE_PATH or 'chrome' in APP_EXE_PATH
+    is_chrome = "Chrome" in APP_EXE_PATH or "chrome" in APP_EXE_PATH
     if is_chrome:
-        url = getattr(settings, 'appURL', '')
-        print(f'Starting Chrome kiosk: {url}')
+        url = getattr(settings, "appURL", "")
+        print(f"Starting Chrome kiosk: {url}")
         if _IS_WIN:
             subprocess.Popen(
-                f'start chrome {url} --start-fullscreen --kiosk '
-                '--disable-pinch --overscroll-history-navigation=0',
-                shell=True)
+                f"start chrome {url} --start-fullscreen --kiosk "
+                "--disable-pinch --overscroll-history-navigation=0",
+                shell=True,
+            )
         elif _IS_MAC:
             subprocess.Popen(
-                ['open', '-a', 'Google Chrome', '--args', url,
-                 '--start-fullscreen', '--kiosk'])
+                [
+                    "open",
+                    "-a",
+                    "Google Chrome",
+                    "--args",
+                    url,
+                    "--start-fullscreen",
+                    "--kiosk",
+                ]
+            )
         else:
-            subprocess.Popen(['google-chrome', '--kiosk', url])
+            subprocess.Popen(["google-chrome", "--kiosk", url])
     else:
         path = os.path.join(APP_EXE_PATH, APP_EXE_NAME)
         cmd = [path] + APP_EXE_PARAMS
-        print(f'Starting: {" ".join(cmd)}')
+        print(f"Starting: {' '.join(cmd)}")
         if _IS_WIN:
             info = subprocess.STARTUPINFO()
-            info.dwFlags    = subprocess.STARTF_USESHOWWINDOW
+            info.dwFlags = subprocess.STARTF_USESHOWWINDOW
             info.wShowWindow = 3  # SW_MAXIMIZE
             proc = subprocess.Popen(cmd, startupinfo=info)
         else:
             proc = subprocess.Popen(cmd)
-        logging.info(f'{datetime.now()}: App Restarted')
+        logging.info(f"{datetime.now()}: App Restarted")
         return proc
-    logging.info(f'{datetime.now()}: App Restarted')
+    logging.info(f"{datetime.now()}: App Restarted")
     return None
+
 
 def _check_app_windows(watch):
     """Windows: the app's process is running - make sure it actually has a
@@ -885,7 +1061,7 @@ def _check_app_windows(watch):
     Returns True if the app was killed (so it gets restarted)."""
     user32 = windll.user32
     now = time.monotonic()
-    shown, minimized = _app_windows(watch['pids'])
+    shown, minimized = _app_windows(watch["pids"])
 
     # Restore any minimized app window - even if another of its windows is
     # still showing. The app keeps small helper/loading windows open, so
@@ -893,83 +1069,96 @@ def _check_app_windows(watch):
     # a "minimize all" from a touch gesture or Win+M). ShowWindowAsync
     # never waits on the app, so a busy app can't freeze guard.
     if minimized:
-        if not watch.get('restoring'):
-            print(f'{APP_EXE_NAME}: {len(minimized)} window(s) minimized - restoring them.')
-        watch['restoring'] = True
+        if not watch.get("restoring"):
+            print(
+                f"{APP_EXE_NAME}: {
+                    len(minimized)
+                } window(s) minimized - restoring them."
+            )
+        watch["restoring"] = True
         for h in minimized:
             user32.ShowWindowAsync(h, 9)  # SW_RESTORE
         user32.SetForegroundWindow(minimized[0])
     else:
-        watch['restoring'] = False
+        watch["restoring"] = False
 
     if shown:
-        watch['no_window_since'] = None
+        watch["no_window_since"] = None
         # Hung = not handling input for 5s+ (what Task Manager calls "Not
         # Responding"). Need it on two checks in a row before killing.
         if any(user32.IsHungAppWindow(h) for h in shown):
-            watch['hung_checks'] += 1
-            if watch['hung_checks'] >= 2:
-                print(f'{APP_EXE_NAME} not responding - restarting...')
-                watch['killed_by_guard'] = 'it was not responding'
+            watch["hung_checks"] += 1
+            if watch["hung_checks"] >= 2:
+                print(f"{APP_EXE_NAME} not responding - restarting...")
+                watch["killed_by_guard"] = "it was not responding"
                 kill_app()
                 return True
         else:
-            watch['hung_checks'] = 0
+            watch["hung_checks"] = 0
         return False
 
-    watch['hung_checks'] = 0
-    if watch['no_window_since'] is None:
-        watch['no_window_since'] = now
-    if APP_WINDOW_TIMEOUT and now - watch['no_window_since'] >= APP_WINDOW_TIMEOUT:
-        print(f'{APP_EXE_NAME} is running but has had no window on screen for '
-              f'{APP_WINDOW_TIMEOUT}s - restarting it.')
-        watch['killed_by_guard'] = 'it had no window on screen'
+    watch["hung_checks"] = 0
+    if watch["no_window_since"] is None:
+        watch["no_window_since"] = now
+    if APP_WINDOW_TIMEOUT and now - watch["no_window_since"] >= APP_WINDOW_TIMEOUT:
+        print(
+            f"{APP_EXE_NAME} is running but has had no window on screen for "
+            f"{APP_WINDOW_TIMEOUT}s - restarting it."
+        )
+        watch["killed_by_guard"] = "it had no window on screen"
         kill_app()
         return True
     return False
 
+
 def _restore_obs_projectors(watch):
     """Windows: restore any minimized OBS projector window (e.g. after a
     "minimize all"). Nothing else brings them back."""
-    pids = _pids_named('obs64.exe')
+    pids = _pids_named("obs64.exe")
     if not pids:
         return
     _shown, minimized = _app_windows(pids)
-    projectors = [h for h in minimized if 'Projector' in _window_title(h)]
+    projectors = [h for h in minimized if "Projector" in _window_title(h)]
     if projectors:
-        if not watch.get('restoring_obs'):
-            print(f'{len(projectors)} OBS projector(s) minimized - restoring them.')
-        watch['restoring_obs'] = True
+        if not watch.get("restoring_obs"):
+            print(f"{len(projectors)} OBS projector(s) minimized - restoring them.")
+        watch["restoring_obs"] = True
         for h in projectors:
             windll.user32.ShowWindowAsync(h, 9)  # SW_RESTORE
     else:
-        watch['restoring_obs'] = False
+        watch["restoring_obs"] = False
+
 
 def _process_name(pid):
     """Image name (e.g. 'obs64.exe') of a process, or '' if it can't be read."""
     from ctypes import wintypes
+
     k32 = windll.kernel32
-    h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    # PROCESS_QUERY_LIMITED_INFORMATION
+    h = k32.OpenProcess(0x1000, False, pid)
     if not h:
-        return ''
+        return ""
     try:
         buf = ctypes.create_unicode_buffer(1024)
         size = wintypes.DWORD(len(buf))
         if k32.QueryFullProcessImageNameW(h, 0, buf, byref(size)):
             return os.path.basename(buf.value)
-        return ''
+        return ""
     finally:
         k32.CloseHandle(h)
+
 
 def _window_class(hwnd):
     buf = ctypes.create_unicode_buffer(256)
     windll.user32.GetClassNameW(hwnd, buf, 256)
     return buf.value
 
+
 def _main_app_window(pids):
     """The app's main window: one whose title contains appReadyWindowTitle
     if that's set, otherwise its largest window on screen. 0 if none."""
     from ctypes import wintypes
+
     shown, _minimized = _app_windows(pids)
     if not shown:
         return 0
@@ -977,11 +1166,14 @@ def _main_app_window(pids):
         for h in shown:
             if APP_READY_TITLE.lower() in _window_title(h).lower():
                 return h
+
     def area(h):
         r = wintypes.RECT()
         windll.user32.GetWindowRect(h, byref(r))
         return (r.right - r.left) * (r.bottom - r.top)
+
     return max(shown, key=area)
+
 
 def _force_foreground(hwnd):
     """Give hwnd the keyboard focus. Windows normally refuses this to a
@@ -989,11 +1181,14 @@ def _force_foreground(hwnd):
     input for a moment (the standard workaround). Returns True if hwnd
     ended up in the foreground."""
     from ctypes import wintypes
+
     user32, k32 = windll.user32, windll.kernel32
     fg = user32.GetForegroundWindow()
     fg_thread = user32.GetWindowThreadProcessId(fg, None) if fg else 0
     me = k32.GetCurrentThreadId()
-    attached = bool(fg_thread and fg_thread != me and user32.AttachThreadInput(me, fg_thread, True))
+    attached = bool(
+        fg_thread and fg_thread != me and user32.AttachThreadInput(me, fg_thread, True)
+    )
     try:
         user32.BringWindowToTop(hwnd)
         user32.SetForegroundWindow(hwnd)
@@ -1003,14 +1198,19 @@ def _force_foreground(hwnd):
             user32.AttachThreadInput(me, fg_thread, False)
     return user32.GetForegroundWindow() == hwnd
 
+
 def keep_focus(stop_event):
     """Windows: every second, give the keyboard focus back to the app if
     another window has it (APP_KEEP_FOCUS). Logs which program had it, at
     most every 10 minutes per program, so the log doesn't fill up."""
     from ctypes import wintypes
     import traceback
+
     user32 = windll.user32
-    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.argtypes = [
+        wintypes.HWND,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
     user32.BringWindowToTop.argtypes = [wintypes.HWND]
@@ -1020,35 +1220,43 @@ def keep_focus(stop_event):
         try:
             pids = _pids_named(APP_EXE_NAME)
             if not pids:
-                continue   # app not running - the monitor restarts it
+                continue  # app not running - the monitor restarts it
             fg = user32.GetForegroundWindow()
             if fg:
                 pid = wintypes.DWORD()
                 user32.GetWindowThreadProcessId(fg, byref(pid))
                 if pid.value in pids:
-                    continue   # the app already has the keyboard
+                    continue  # the app already has the keyboard
                 thief = _process_name(pid.value)
-                if thief.lower() in APP_KEEP_FOCUS_EXCEPT or _window_class(fg) == 'TaskManagerWindow':
-                    continue   # e.g. Task Manager - leave it alone
-                thief = thief or 'another program'
+                if (
+                    thief.lower() in APP_KEEP_FOCUS_EXCEPT
+                    or _window_class(fg) == "TaskManagerWindow"
+                ):
+                    continue  # e.g. Task Manager - leave it alone
+                thief = thief or "another program"
             else:
-                thief = 'nothing'
+                thief = "nothing"
             target = _main_app_window(pids)
             if not target:
-                continue   # no app window on screen - the monitor handles that
+                continue  # no app window on screen - the monitor handles that
             ok = _force_foreground(target)
             now = time.monotonic()
             key = (thief, ok)
             if now - last_logged.get(key, -1e9) >= 600:
                 last_logged[key] = now
                 if ok:
-                    print(f'Keyboard focus was on {thief} - gave it back to the app.')
+                    print(f"Keyboard focus was on {thief} - gave it back to the app.")
                 else:
-                    print(f'Keyboard focus is on {thief} - could not give it back to the app.')
+                    print(
+                        f"Keyboard focus is on {
+                            thief
+                        } - could not give it back to the app."
+                    )
         except Exception:
-            print('Error while keeping the keyboard focus on the app (continuing):')
+            print("Error while keeping the keyboard focus on the app (continuing):")
             traceback.print_exc()
             stop_event.wait(10)
+
 
 def supervise_script(script, stop_event):
     """Run a helper script (e.g. listen_phidget.py) with no window - so it
@@ -1057,23 +1265,29 @@ def supervise_script(script, stop_event):
     to 5s once it has run for 10 min). Its output goes to <script>.log
     (moved to <script>.log.1 past ~1 MB). Stopped on Ctrl+Shift+S."""
     import traceback
+
     path = os.path.join(_script_dir, script)
-    log_path = os.path.splitext(path)[0] + '.log'
+    log_path = os.path.splitext(path)[0] + ".log"
     delay = 5
     while not stop_event.is_set():
         proc = None
         try:
             try:
                 if os.path.getsize(log_path) > 1_000_000:
-                    os.replace(log_path, log_path + '.1')
+                    os.replace(log_path, log_path + ".1")
             except OSError:
                 pass
-            with open(log_path, 'a') as out:
+            with open(log_path, "a") as out:
                 flags = 0x08000000 if _IS_WIN else 0  # CREATE_NO_WINDOW
-                proc = subprocess.Popen([sys.executable, '-u', path], cwd=_script_dir,
-                                        stdout=out, stderr=subprocess.STDOUT,
-                                        stdin=subprocess.DEVNULL, creationflags=flags)
-            print(f'Started {script} (its output: {os.path.basename(log_path)}).')
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", path],
+                    cwd=_script_dir,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=flags,
+                )
+            print(f"Started {script} (its output: {os.path.basename(log_path)}).")
             started = time.monotonic()
             while proc.poll() is None:
                 if stop_event.wait(1):
@@ -1085,130 +1299,168 @@ def supervise_script(script, stop_event):
                     return
             if time.monotonic() - started > 600:
                 delay = 5
-            print(f'{script} stopped ({describe_exit(proc.returncode)}) - restarting it in '
-                  f'{delay}s. See {os.path.basename(log_path)}.')
+            print(
+                f"{script} stopped ({describe_exit(proc.returncode)}) - restarting it in "
+                f"{delay}s. See {os.path.basename(log_path)}."
+            )
         except Exception:
-            print(f'Could not run {script}:')
+            print(f"Could not run {script}:")
             traceback.print_exc()
         if stop_event.wait(delay):
             return
         delay = min(delay * 2, 300)
+
 
 def _log_status(watch):
     """Hourly line in guard.log, so a log that goes quiet for hours clearly
     means guard was stuck or stopped, not just that nothing happened."""
     parts = []
     if _IS_WIN:
-        shown, minimized = _app_windows(watch['pids']) if watch['pids'] else ([], [])
-        if not watch['pids']:
-            parts.append('app not running')
+        shown, minimized = _app_windows(watch["pids"]) if watch["pids"] else ([], [])
+        if not watch["pids"]:
+            parts.append("app not running")
         else:
             titles = [t for t in (_window_title(h) for h in shown) if t]
-            parts.append('app up' + (f' ("{titles[0]}")' if titles else ' (no titled window)')
-                         + (f', {len(minimized)} minimized' if minimized else ''))
-        if getattr(settings, 'startObs', False):
-            parts.append('OBS running' if _pids_named('obs64.exe') else 'OBS NOT running')
-        parts.append(f'{windll.user32.GetSystemMetrics(80)} display(s)')  # SM_CMONITORS
+            parts.append(
+                "app up"
+                + (f' ("{titles[0]}")' if titles else " (no titled window)")
+                + (f", {len(minimized)} minimized" if minimized else "")
+            )
+        if getattr(settings, "startObs", False):
+            parts.append(
+                "OBS running" if _pids_named("obs64.exe") else "OBS NOT running"
+            )
+        parts.append(f"{windll.user32.GetSystemMetrics(80)} display(s)")  # SM_CMONITORS
     else:
-        parts.append('app running' if getTasks(APP_EXE_NAME) else 'app not running')
-    print('Status: ' + ', '.join(parts) + '.')
+        parts.append("app running" if getTasks(APP_EXE_NAME) else "app not running")
+    print("Status: " + ", ".join(parts) + ".")
+
 
 # status.json: guard's view of the exhibit, rewritten every STATUS_EVERY
 # seconds. pulse.py sends it to PulseBoard each minute (see pulseInterval),
 # and treats a file older than ~2 minutes as "guard isn't running".
-STATUS_FILE  = os.path.join(_script_dir, 'status.json')
+STATUS_FILE = os.path.join(_script_dir, "status.json")
 STATUS_EVERY = 20
+
 
 def _roll_day(watch):
     today = datetime.now().date()
-    if watch.get('restarts_day') != today:
-        watch['restarts_day'] = today
-        watch['restarts_today'] = 0
+    if watch.get("restarts_day") != today:
+        watch["restarts_day"] = today
+        watch["restarts_today"] = 0
+
 
 def _write_status(watch, valid_for=120):
     """valid_for: seconds pulse.py should trust this file for. Raised
     before something that blocks guard's checks for minutes."""
     import json
+
     _roll_day(watch)
-    app_up = bool(watch['pids']) if _IS_WIN else bool(getTasks(APP_EXE_NAME))
+    app_up = bool(watch["pids"]) if _IS_WIN else bool(getTasks(APP_EXE_NAME))
     status = {
-        'written_at':     time.time(),
-        'valid_for':      valid_for,
-        'app_up':         '1' if app_up else '0',
-        'last_exit':      watch.get('last_exit', ''),
-        'restarts_today': str(watch.get('restarts_today', 0)),
-        'app_started':    watch.get('app_started', ''),
+        "written_at": time.time(),
+        "valid_for": valid_for,
+        "app_up": "1" if app_up else "0",
+        "last_exit": watch.get("last_exit", ""),
+        "restarts_today": str(watch.get("restarts_today", 0)),
+        "app_started": watch.get("app_started", ""),
     }
     if _IS_WIN:
-        shown = _app_windows(watch['pids'])[0] if app_up else []
-        ready = watch['ready'] if APP_READY_TITLE else bool(shown)
-        status['app_ready'] = '1' if (app_up and ready) else '0'
-        status['displays']  = str(windll.user32.GetSystemMetrics(80))  # SM_CMONITORS
-        if getattr(settings, 'startObs', False):
-            status['obs_running'] = '1' if _pids_named('obs64.exe') else '0'
+        shown = _app_windows(watch["pids"])[0] if app_up else []
+        ready = watch["ready"] if APP_READY_TITLE else bool(shown)
+        status["app_ready"] = "1" if (app_up and ready) else "0"
+        status["displays"] = str(windll.user32.GetSystemMetrics(80))  # SM_CMONITORS
+        if getattr(settings, "startObs", False):
+            status["obs_running"] = "1" if _pids_named("obs64.exe") else "0"
     else:
-        status['app_ready'] = status['app_up']
-    tmp = STATUS_FILE + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
+        status["app_ready"] = status["app_up"]
+    tmp = STATUS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(status, f)
     os.replace(tmp, STATUS_FILE)
+
 
 def _restart_obs():
     """Run start_obs.cmd (closes the app and OBS, restarts OBS with its
     virtual camera, reopens projectors) and log the end of its output."""
-    path = os.path.join(_script_dir, 'start_obs.cmd')
+    path = os.path.join(_script_dir, "start_obs.cmd")
     try:
-        result = subprocess.run(['cmd', '/c', path], capture_output=True, text=True,
-                                errors='replace', timeout=300, cwd=_script_dir)
+        result = subprocess.run(
+            ["cmd", "/c", path],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=300,
+            cwd=_script_dir,
+        )
         lines = [l for l in (result.stdout + result.stderr).splitlines() if l.strip()]
         for line in lines[-8:]:
-            print(f'  start_obs: {line.strip()}')
+            print(f"  start_obs: {line.strip()}")
     except Exception as e:
-        print(f'Could not restart OBS: {e}')
+        print(f"Could not restart OBS: {e}")
+
 
 def _check_app_ready(watch):
     """Windows: once the app is running, watch for its main window
     (APP_READY_TITLE). Returns True if the app was killed to restart it."""
-    if not APP_READY_TITLE or watch['ready']:
+    if not APP_READY_TITLE or watch["ready"]:
         return False
-    shown, _minimized = _app_windows(watch['pids'])
+    shown, _minimized = _app_windows(watch["pids"])
     for h in shown + _minimized:
         title = _window_title(h)
         if APP_READY_TITLE.lower() in title.lower():
-            watch['ready'] = True
-            watch['stuck_tries'] = 0
-            secs = int(time.monotonic() - watch['started_at'])
+            watch["ready"] = True
+            watch["stuck_tries"] = 0
+            secs = int(time.monotonic() - watch["started_at"])
             print(f'App ready ("{title}") {secs}s after starting.')
             return False
-    if time.monotonic() - watch['started_at'] < APP_READY_TIMEOUT:
+    if time.monotonic() - watch["started_at"] < APP_READY_TIMEOUT:
         return False
-    if watch['stuck_tries'] >= APP_READY_TRIES:
-        print(f'App still not ready after {APP_READY_TRIES} restarts - leaving it running. '
-              'Check OBS (virtual camera) and the camera.')
-        watch['ready'] = True  # stop retrying until the app is next restarted
+    if watch["stuck_tries"] >= APP_READY_TRIES:
+        print(
+            f"App still not ready after {APP_READY_TRIES} restarts - leaving it running. "
+            "Check OBS (virtual camera) and the camera."
+        )
+        watch["ready"] = True  # stop retrying until the app is next restarted
         return False
-    watch['stuck_tries'] += 1
-    print(f'App not ready after {APP_READY_TIMEOUT}s (no "{APP_READY_TITLE}" window) - '
-          f'restarting OBS and the app (try {watch["stuck_tries"]} of {APP_READY_TRIES}).')
-    watch['killed_by_guard'] = 'it was stuck loading'
+    watch["stuck_tries"] += 1
+    print(
+        f'App not ready after {APP_READY_TIMEOUT}s (no "{APP_READY_TITLE}" window) - '
+        f"restarting OBS and the app (try {watch['stuck_tries']} of {APP_READY_TRIES})."
+    )
+    watch["killed_by_guard"] = "it was stuck loading"
     kill_app()
-    if getattr(settings, 'startObs', False):
+    if getattr(settings, "startObs", False):
         try:
-            _write_status(watch, valid_for=420)  # start_obs.cmd can take up to 5 minutes
+            # start_obs.cmd can take up to 5 minutes
+            _write_status(watch, valid_for=420)
         except Exception:
             pass
         _restart_obs()
     return True
+
 
 def getTaskProcess(stop_event):
     """Keep the app running. Each check runs in its own try/except, so an
     unexpected error is logged and monitoring carries on, instead of the
     app silently never being restarted again."""
     import traceback
-    watch = {'pids': set(), 'no_window_since': None, 'hung_checks': 0, 'last_status': 0.0,
-             'proc': None, 'killed_by_guard': None, 'started': False,
-             'started_at': 0.0, 'ready': False, 'stuck_tries': 0,
-             'status_written': -STATUS_EVERY, 'last_exit': '', 'app_started': ''}
+
+    watch = {
+        "pids": set(),
+        "no_window_since": None,
+        "hung_checks": 0,
+        "last_status": 0.0,
+        "proc": None,
+        "killed_by_guard": None,
+        "started": False,
+        "started_at": 0.0,
+        "ready": False,
+        "stuck_tries": 0,
+        "status_written": -STATUS_EVERY,
+        "last_exit": "",
+        "app_started": "",
+    }
     while not stop_event.is_set():
         delay = 5
         try:
@@ -1216,8 +1468,8 @@ def getTaskProcess(stop_event):
             if _IS_WIN:
                 # Exact process-name match (not a text search of tasklist
                 # output, which also matched window titles and was slow).
-                watch['pids'] = _pids_named(APP_EXE_NAME)
-                running = bool(watch['pids'])
+                watch["pids"] = _pids_named(APP_EXE_NAME)
+                running = bool(watch["pids"])
             else:
                 running = bool(getTasks(APP_EXE_NAME))
             if stop_event.is_set():
@@ -1225,59 +1477,68 @@ def getTaskProcess(stop_event):
                 # now-stale result.
                 break
             if not running:
-                proc = watch['proc']
-                at = datetime.now().strftime('%m/%d %H:%M')
-                if watch['killed_by_guard']:
-                    print(f'App stopped: guard.py closed it because {watch["killed_by_guard"]}.')
-                    watch['last_exit'] = f'closed by guard ({watch["killed_by_guard"]}) at {at}'
+                proc = watch["proc"]
+                at = datetime.now().strftime("%m/%d %H:%M")
+                if watch["killed_by_guard"]:
+                    print(
+                        f"App stopped: guard.py closed it because {
+                            watch['killed_by_guard']
+                        }."
+                    )
+                    watch["last_exit"] = (
+                        f"closed by guard ({watch['killed_by_guard']}) at {at}"
+                    )
                 elif proc is not None:
                     try:
                         code = proc.wait(timeout=2)
                     except Exception:
                         code = None
-                    print(f'App stopped on its own: {describe_exit(code)}.')
-                    watch['last_exit'] = f'{_short_exit(code)} at {at}'
-                elif watch['started']:
-                    print('App stopped on its own (exit code unknown for Chrome).')
-                    watch['last_exit'] = f'stopped at {at}'
-                if watch['started']:
+                    print(f"App stopped on its own: {describe_exit(code)}.")
+                    watch["last_exit"] = f"{_short_exit(code)} at {at}"
+                elif watch["started"]:
+                    print("App stopped on its own (exit code unknown for Chrome).")
+                    watch["last_exit"] = f"stopped at {at}"
+                if watch["started"]:
                     _roll_day(watch)
-                    watch['restarts_today'] += 1
-                watch['killed_by_guard'] = None
-                watch['proc'] = start_app()
-                watch['app_started'] = datetime.now().strftime('%m/%d %H:%M')
-                watch['started'] = True
-                watch['started_at'] = time.monotonic()
-                watch['ready'] = False
+                    watch["restarts_today"] += 1
+                watch["killed_by_guard"] = None
+                watch["proc"] = start_app()
+                watch["app_started"] = datetime.now().strftime("%m/%d %H:%M")
+                watch["started"] = True
+                watch["started_at"] = time.monotonic()
+                watch["ready"] = False
                 # Give the new process time to open its window before the
                 # no-window timer starts counting.
-                watch['no_window_since'] = time.monotonic()
-                watch['hung_checks'] = 0
+                watch["no_window_since"] = time.monotonic()
+                watch["hung_checks"] = 0
                 delay = 25
             elif _IS_WIN and _check_app_windows(watch):
                 delay = 3  # killed - restart it on the next check
             elif _IS_WIN and _check_app_ready(watch):
                 delay = 3  # stuck loading - killed, restart it on the next check
-            if _IS_WIN and getattr(settings, 'startObs', False):
+            if _IS_WIN and getattr(settings, "startObs", False):
                 _restore_obs_projectors(watch)
-            if time.monotonic() - watch['status_written'] >= STATUS_EVERY:
-                watch['status_written'] = time.monotonic()
+            if time.monotonic() - watch["status_written"] >= STATUS_EVERY:
+                watch["status_written"] = time.monotonic()
                 try:
                     _write_status(watch)
                 except Exception as e:
-                    print(f'Could not write status.json: {e}')
-            if time.monotonic() - watch.get('last_status', 0) >= 3600:
-                watch['last_status'] = time.monotonic()
+                    print(f"Could not write status.json: {e}")
+            if time.monotonic() - watch.get("last_status", 0) >= 3600:
+                watch["last_status"] = time.monotonic()
                 _log_status(watch)
         except Exception:
-            print('Error while checking the app (monitoring continues):')
+            print("Error while checking the app (monitoring continues):")
             traceback.print_exc()
             delay = 10
         # stop_event.wait() (instead of time.sleep()) returns immediately
         # once quitting is requested.
         stop_event.wait(delay)
 
+
 # ── Main ──────────────────────────────────────────────────────────────────────
+
+
 def startAllProcess():
     if settings.checkForUpdate and not NO_APP_CONFIGURED:
         archive_update.checkUpdateStatus()
@@ -1286,19 +1547,29 @@ def startAllProcess():
     stop_event = Event()
     # Nothing to launch/monitor with no app configured - skip the monitor
     # thread entirely rather than have it loop over an empty APP_EXE_NAME.
-    task_thread = None if NO_APP_CONFIGURED else Thread(
-        target=getTaskProcess, args=(stop_event,), daemon=True
+    task_thread = (
+        None
+        if NO_APP_CONFIGURED
+        else Thread(target=getTaskProcess, args=(stop_event,), daemon=True)
     )
-    focus_thread = Thread(target=keep_focus, args=(stop_event,), daemon=True) \
-        if (_IS_WIN and APP_KEEP_FOCUS and not NO_APP_CONFIGURED) else None
+    focus_thread = (
+        Thread(target=keep_focus, args=(stop_event,), daemon=True)
+        if (_IS_WIN and APP_KEEP_FOCUS and not NO_APP_CONFIGURED)
+        else None
+    )
     # Helper scripts, each run only on exhibits that have its settings file:
     #   settings_phidget.py -> listen_phidget.py     (Phidget buttons -> keypresses)
     #   settings_serial.py  -> serial_tcp_client.py  (Arduino serial -> the app over TCP)
     helper_threads = [
-        (settings_file, script,
-         Thread(target=supervise_script, args=(script, stop_event), daemon=True))
-        for settings_file, script in (('settings_phidget.py', 'listen_phidget.py'),
-                                      ('settings_serial.py', 'serial_tcp_client.py'))
+        (
+            settings_file,
+            script,
+            Thread(target=supervise_script, args=(script, stop_event), daemon=True),
+        )
+        for settings_file, script in (
+            ("settings_phidget.py", "listen_phidget.py"),
+            ("settings_serial.py", "serial_tcp_client.py"),
+        )
         if os.path.isfile(os.path.join(_script_dir, settings_file))
     ]
 
@@ -1310,19 +1581,19 @@ def startAllProcess():
         # close the app and exit from here instead.
         if cleanup_done.wait(20):
             return
-        print('Normal shutdown is stuck - restoring the desktop and exiting anyway.')
+        print("Normal shutdown is stuck - restoring the desktop and exiting anyway.")
         for step in (restore_desktop, kill_app, kill_pulse):
             try:
                 step()
             except Exception as e:
-                print(f'  {step.__name__} failed: {e}')
+                print(f"  {step.__name__} failed: {e}")
         try:
             sys.stdout.flush()
         except Exception:
             pass
         os._exit(1)
 
-    def on_quit(source='keyboard hook'):
+    def on_quit(source="keyboard hook"):
         # Called from a hotkey thread (or from Ctrl+C on the main thread) -
         # only signal here, don't do cleanup or touch Tk directly. Tk (used
         # by show_lock_window) isn't thread-safe, so the lock window polls
@@ -1331,7 +1602,7 @@ def startAllProcess():
         # mechanism returns.
         if quit_event.is_set():
             return
-        print(f'Ctrl+Shift+S pressed ({source}) - quitting...')
+        print(f"Ctrl+Shift+S pressed ({source}) - quitting...")
         quit_event.set()
         Thread(target=emergency_exit, daemon=True).start()
 
@@ -1345,43 +1616,55 @@ def startAllProcess():
     _hotkey_ok = False
     if _IS_WIN:
         win_hotkey_ready = Event()
-        win_hotkey_state = {'ok': False}
+        win_hotkey_state = {"ok": False}
 
         def windows_hotkey():
             from ctypes import wintypes
+
             user32 = windll.user32
             MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT, WM_HOTKEY = 0x2, 0x4, 0x4000, 0x0312
-            if not user32.RegisterHotKey(None, 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x53):  # 'S'
-                print(f'Could not register Ctrl+Shift+S as a Windows hotkey (error '
-                      f'{ctypes.GetLastError()}; another program may be using it) - '
-                      'using the keyboard hook only.')
+            # 'S'
+            if not user32.RegisterHotKey(
+                None, 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x53
+            ):
+                print(
+                    f"Could not register Ctrl+Shift+S as a Windows hotkey (error "
+                    f"{ctypes.GetLastError()}; another program may be using it) - "
+                    "using the keyboard hook only."
+                )
                 win_hotkey_ready.set()
                 return
-            win_hotkey_state['ok'] = True
+            win_hotkey_state["ok"] = True
             win_hotkey_ready.set()
             msg = wintypes.MSG()
             while user32.GetMessageW(byref(msg), None, 0, 0) > 0:
                 if msg.message == WM_HOTKEY:
-                    on_quit('Windows hotkey')
+                    on_quit("Windows hotkey")
 
         Thread(target=windows_hotkey, daemon=True).start()
         win_hotkey_ready.wait(5)
-        _hotkey_ok = win_hotkey_state['ok']
+        _hotkey_ok = win_hotkey_state["ok"]
 
     try:
         import keyboard
-        keyboard.add_hotkey('ctrl+shift+s', on_quit)
+
+        keyboard.add_hotkey("ctrl+shift+s", on_quit)
         _hotkey_ok = True
     except Exception as e:
-        print(f'Keyboard hook not available ({e})'
-              + (' - Ctrl+Shift+S still works through the Windows hotkey.' if _hotkey_ok
-                 else ' - use Ctrl+C to quit.'))
+        print(
+            f"Keyboard hook not available ({e})"
+            + (
+                " - Ctrl+Shift+S still works through the Windows hotkey."
+                if _hotkey_ok
+                else " - use Ctrl+C to quit."
+            )
+        )
 
     if focus_thread:
-        print('Keeping the keyboard focus on the app (appKeepFocus).')
+        print("Keeping the keyboard focus on the app (appKeepFocus).")
         focus_thread.start()
     for settings_file, script, thread in helper_threads:
-        print(f'{settings_file} found - running {script}.')
+        print(f"{settings_file} found - running {script}.")
         thread.start()
 
     use_lock_window = _IS_WIN and (NO_APP_CONFIGURED or lock_behind_app)
@@ -1423,22 +1706,25 @@ def startAllProcess():
     kill_pulse()
     cleanup_done.set()
 
+
 def _already_running():
     """True if another guard.py is already running (e.g. Launch was run
     twice at once). Uses a named mutex, which Windows frees automatically
     when the process holding it exits, however it exits."""
     if not _IS_WIN:
         return False
-    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.CreateMutexW.restype = wintypes.HANDLE
     k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
-    _already_running.handle = k32.CreateMutexW(None, False, 'Local\\NeuronicGuardPy')
+    _already_running.handle = k32.CreateMutexW(None, False, "Local\\NeuronicGuardPy")
     return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     import traceback
+
     if _already_running():
-        print('Another guard.py is already running - this one is exiting.')
+        print("Another guard.py is already running - this one is exiting.")
         sys.exit(0)
     try:
         if check_app_exists():
