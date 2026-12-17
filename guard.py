@@ -1477,9 +1477,7 @@ def getTaskProcess(stop_event):
                 at = datetime.now().strftime("%m/%d %H:%M")
                 if watch["killed_by_guard"]:
                     print(
-                        f"App stopped: guard.py closed it because {
-                            watch['killed_by_guard']
-                        }."
+                        f"App stopped: guard.py closed it because {watch['killed_by_guard']}."
                     )
                     watch["last_exit"] = (
                         f"closed by guard ({watch['killed_by_guard']}) at {at}"
