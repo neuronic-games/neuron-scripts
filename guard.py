@@ -1246,9 +1246,7 @@ def keep_focus(stop_event):
                     print(f"Keyboard focus was on {thief} - gave it back to the app.")
                 else:
                     print(
-                        f"Keyboard focus is on {
-                            thief
-                        } - could not give it back to the app."
+                        f"Keyboard focus is on {thief} - could not give it back to the app."
                     )
         except Exception:
             print("Error while keeping the keyboard focus on the app (continuing):")
