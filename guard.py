@@ -181,13 +181,22 @@ APP_READY_TITLE   = str(getattr(settings, 'appReadyWindowTitle', '') or '').stri
 APP_READY_TIMEOUT = int(getattr(settings, 'appReadyTimeout', 180))
 APP_READY_TRIES   = 3
 
-# Windows: keep the keyboard focus on the app. Every second, if any other
-# window has it (OBS, a script's console window, the desktop...), guard
-# gives it back to the app's main window, so keyboard input always reaches
-# the app. Programs in appKeepFocusExcept (Task Manager by default) are
-# left alone. Stop the exhibit with Ctrl+Shift+S to use the PC. False = off.
+# Windows and Linux (X11): keep the keyboard focus on the app. Every
+# second, if any other window has it (OBS, a script's console window, the
+# desktop...), guard gives it back to the app's main window, so keyboard
+# input always reaches the app. Task Manager and the Linux system monitors
+# are always left alone, plus any programs listed in appKeepFocusExcept. Stop the exhibit
+# with Ctrl+Shift+S to use the PC. False = off. Linux needs xdotool
+# (sudo apt install xdotool) and an X11 session - not Wayland.
 APP_KEEP_FOCUS = bool(getattr(settings, 'appKeepFocus', True))
-APP_KEEP_FOCUS_EXCEPT = {n.lower() for n in getattr(settings, 'appKeepFocusExcept', ['Taskmgr.exe'])}
+_FOCUS_EXCEPT_ALWAYS = ['Taskmgr.exe',
+                        # Linux system monitors
+                        'gnome-system-monitor', 'plasma-systemmonitor', 'ksysguard',
+                        'xfce4-taskmanager', 'mate-system-monitor', 'lxtask']
+_focus_except_extra = getattr(settings, 'appKeepFocusExcept', []) or []
+if isinstance(_focus_except_extra, str):
+    _focus_except_extra = [_focus_except_extra]
+APP_KEEP_FOCUS_EXCEPT = {n.lower() for n in _FOCUS_EXCEPT_ALWAYS + list(_focus_except_extra)}
 
 _script_dir = os.path.dirname(os.path.abspath(__file__))
 logging.basicConfig(
@@ -1050,6 +1059,121 @@ def keep_focus(stop_event):
             traceback.print_exc()
             stop_event.wait(10)
 
+# ── Linux (X11): keep the focus with xdotool ─────────────────────────────────
+
+def _xdotool(*args):
+    """Run xdotool; its output lines, or [] if it failed."""
+    try:
+        r = subprocess.run(['xdotool', *args], capture_output=True, text=True, timeout=3)
+        return r.stdout.splitlines() if r.returncode == 0 else []
+    except Exception:
+        return []
+
+def _linux_pids(name):
+    try:
+        r = subprocess.run(['pgrep', '-f', name], capture_output=True, text=True, timeout=3)
+        return {int(p) for p in r.stdout.split()} - {os.getpid()}
+    except Exception:
+        return set()
+
+def _linux_process_name(pid):
+    """Program name for pid: its executable's file name, else /proc comm."""
+    try:
+        return os.path.basename(os.readlink(f'/proc/{pid}/exe'))
+    except Exception:
+        pass
+    try:
+        with open(f'/proc/{pid}/cmdline', 'rb') as f:
+            first = f.read().split(b'\0')[0].decode(errors='replace')
+        if first:
+            return os.path.basename(first)
+        with open(f'/proc/{pid}/comm') as f:
+            return f.read().strip()
+    except Exception:
+        return ''
+
+def _x11_main_app_window(pids):
+    """The app's main window (title contains appReadyWindowTitle if set,
+    otherwise its largest visible window), or None."""
+    wins = []
+    for pid in pids:
+        wins += _xdotool('search', '--onlyvisible', '--pid', str(pid))
+    if not wins:
+        return None
+    if APP_READY_TITLE:
+        for w in wins:
+            title = (_xdotool('getwindowname', w) or [''])[0]
+            if APP_READY_TITLE.lower() in title.lower():
+                return w
+    def area(w):
+        geo = dict(l.split('=', 1) for l in _xdotool('getwindowgeometry', '--shell', w) if '=' in l)
+        try:
+            return int(geo.get('WIDTH', 0)) * int(geo.get('HEIGHT', 0))
+        except ValueError:
+            return 0
+    return max(wins, key=area)
+
+def x11_focus_supported():
+    """Linux: True if the focus can be kept here; otherwise says why, once."""
+    if os.environ.get('XDG_SESSION_TYPE', '').lower() == 'wayland' or \
+            (os.environ.get('WAYLAND_DISPLAY') and not os.environ.get('DISPLAY')):
+        print('appKeepFocus: this PC uses Wayland, which doesn\'t let guard move the focus - '
+              'not keeping the focus on the app. Log in with an X11 ("Xorg") session to use it.')
+        return False
+    if not os.environ.get('DISPLAY'):
+        print('appKeepFocus: no X display (DISPLAY isn\'t set) - not keeping the focus on the app.')
+        return False
+    import shutil
+    if not shutil.which('xdotool'):
+        print('appKeepFocus: xdotool isn\'t installed - not keeping the focus on the app. '
+              'Install it with: sudo apt install xdotool')
+        return False
+    return True
+
+def keep_focus_x11(stop_event):
+    """Linux (X11) version of keep_focus(): every second, give the focus
+    back to the app if another window has it."""
+    import traceback
+    last_logged = {}
+    while not stop_event.wait(1):
+        try:
+            pids = _linux_pids(APP_EXE_NAME)
+            if not pids:
+                continue   # app not running - the monitor restarts it
+            active = _xdotool('getactivewindow')
+            if active:
+                pid = _xdotool('getwindowpid', active[0])
+                pid = int(pid[0]) if pid and pid[0].isdigit() else 0
+                if pid in pids:
+                    continue   # the app already has the keyboard
+                thief = _linux_process_name(pid) if pid else ''
+                if thief.lower() in APP_KEEP_FOCUS_EXCEPT:
+                    continue   # e.g. the system monitor - leave it alone
+                thief = thief or 'another program'
+            else:
+                thief = 'nothing'
+            target = _x11_main_app_window(pids)
+            if not target:
+                continue   # no app window on screen yet
+            _xdotool('windowactivate', target)
+            time.sleep(0.2)
+            ok = _xdotool('getactivewindow') == [target]
+            if not ok:   # window managers without EWMH: raise and focus directly
+                _xdotool('windowraise', target)
+                _xdotool('windowfocus', target)
+                time.sleep(0.2)
+                ok = _xdotool('getwindowfocus') == [target]
+            now = time.monotonic()
+            key = (thief, ok)
+            if now - last_logged.get(key, -1e9) >= 600:
+                last_logged[key] = now
+                print(f'Keyboard focus was on {thief} - gave it back to the app.' if ok else
+                      f'Keyboard focus is on {thief} - could not give it back to the app.')
+        except Exception:
+            print('Error while keeping the keyboard focus on the app (continuing):')
+            traceback.print_exc()
+            stop_event.wait(10)
+
 def supervise_script(script, stop_event):
     """Run a helper script (e.g. listen_phidget.py) with no window - so it
     can't take the keyboard focus - and keep it running: if it stops, log
@@ -1289,8 +1413,12 @@ def startAllProcess():
     task_thread = None if NO_APP_CONFIGURED else Thread(
         target=getTaskProcess, args=(stop_event,), daemon=True
     )
-    focus_thread = Thread(target=keep_focus, args=(stop_event,), daemon=True) \
-        if (_IS_WIN and APP_KEEP_FOCUS and not NO_APP_CONFIGURED) else None
+    focus_thread = None
+    if APP_KEEP_FOCUS and not NO_APP_CONFIGURED:
+        if _IS_WIN:
+            focus_thread = Thread(target=keep_focus, args=(stop_event,), daemon=True)
+        elif not _IS_MAC and x11_focus_supported():
+            focus_thread = Thread(target=keep_focus_x11, args=(stop_event,), daemon=True)
     # Helper scripts, each run only on exhibits that have its settings file:
     #   settings_phidget.py -> listen_phidget.py     (Phidget buttons -> keypresses)
     #   settings_serial.py  -> serial_tcp_client.py  (Arduino serial -> the app over TCP)

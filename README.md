@@ -146,12 +146,13 @@ These steps are for Ubuntu and other Debian-based distributions, run in a **Term
 - `guard.py` starts the app and restarts it if it crashes, but **doesn't lock the desktop**. The wallpaper, lock screen and logo are Windows-only.
 - `launch.sh` **doesn't start OBS**, so the OBS and camera settings aren't used.
 - **Ctrl+Shift+S usually doesn't work**, because the `keyboard` package needs root access on Linux. Use the stop command in step 6 instead.
+- **Keeping the keyboard on the app** (`appKeepFocus`) works only in an **X11** session, with `xdotool` installed. To check, run `echo $XDG_SESSION_TYPE`: it must print `x11`. On Ubuntu, choose **Ubuntu on Xorg** from the gear icon on the login screen. On Wayland, `guard.py` logs that it can't keep the focus and carries on without it.
 
 ### 1. Install Python and Git
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-pip git xdg-user-dirs
+sudo apt install -y python3 python3-pip git xdg-user-dirs xdotool
 python3 --version
 git --version
 ```
@@ -314,8 +315,8 @@ Leave `sheetID` blank, the default, and PulseBoard is off. `launch.cmd` and `lau
 | `appEXEPath` | The folder that contains the app's `.exe`. | `r'C:\Users\admin\Documents\Neuronic\Skeletal Pop\Skeletal Pop Win'` |
 | `appEXEName` | The `.exe` file that `guard.py` starts and watches. **Leave it blank** to show only a full-screen lock screen with the logo, which is useful before the app is installed. | `'skeletal-pop.exe'` |
 | `appEXEParam` | Extra command-line options for the app, as a list. | `["-fullscreen"]` or `[]` |
-| `appKeepFocus` | Windows only. `True` keeps the keyboard on the app: every second, if any other window has the keyboard focus (OBS, a script's console window, the desktop, Task Manager...), `guard.py` gives it back to the app's main window. Task Manager is left alone; add other programs with `appKeepFocusExcept`. To use the PC otherwise, stop the exhibit with **Ctrl+Shift+S** first. Default: `True`. | `True` |
-| `appKeepFocusExcept` | Programs `appKeepFocus` never takes the keyboard from, by their `.exe` name. | `['Taskmgr.exe']` |
+| `appKeepFocus` | Windows, and Linux with an X11 session (it needs `xdotool`; see [Install on Linux](#install-on-linux)). `True` keeps the keyboard on the app: every second, if any other window has the keyboard focus (OBS, a script's console window, the desktop...), `guard.py` gives it back to the app's main window. Task Manager and the Linux system monitors are always left alone; add other programs with `appKeepFocusExcept`. To use the PC otherwise, stop the exhibit with **Ctrl+Shift+S** first. Default: `True`. | `True` |
+| `appKeepFocusExcept` | More programs `appKeepFocus` never takes the keyboard from, by program name: the `.exe` name on Windows, the program's file name on Linux. Task Manager (`Taskmgr.exe`) and the common Linux system monitors (`gnome-system-monitor`, `plasma-systemmonitor`, `ksysguard`, `xfce4-taskmanager`, `mate-system-monitor`, `lxtask`) are always left alone, so you don't need to list them. When guard takes the focus from a program, `guard.log` says *Keyboard focus was on …* with the name to use here. | `['TeamViewer.exe']`, or on Linux `['gnome-terminal-server']` |
 | `appReadyWindowTitle` | Optional, Windows only. Text in the title of the app's main window, e.g. `"LICM TV Studio Record"`. If no window with that title appears within `appReadyTimeout` seconds of the app starting (it's stuck on its loading window), `guard.py` restarts OBS (if `startObs` is on) and the app, up to 3 times in a row. Blank = off. | `""` |
 | `appReadyTimeout` | Optional. Seconds the app gets to show its `appReadyWindowTitle` window. Default: `180`. | `180` |
 | `appWindowTimeout` | Optional, Windows only. If the app is running but none of its windows has been on screen for this many seconds, `guard.py` restarts it. It's also how long a newly started app gets to open its window. A minimized app is restored first. `0` turns this off. Default: `60`. | `60` |

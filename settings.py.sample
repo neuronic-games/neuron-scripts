@@ -41,13 +41,17 @@ appEXEParam = []
 # window. 0 = off.
 # appWindowTimeout = 60
 
-# Windows only: keep the keyboard focus on the app. Every second, if any
-# other window has it (OBS, a console window, the desktop...), guard.py
-# gives it back to the app's main window. Programs in appKeepFocusExcept
-# (by .exe name) are left alone. Stop the exhibit with Ctrl+Shift+S to use
+# Windows, and Linux with an X11 session (needs: sudo apt install xdotool):
+# keep the keyboard focus on the app. Every second, if any other window has
+# it (OBS, a console window, the desktop...), guard.py gives it back to the
+# app's main window. Task Manager and the common Linux system monitors are
+# always left alone; add other programs to appKeepFocusExcept (by program
+# name: .exe name on Windows, file name on Linux). guard.log names the
+# program it took the focus from. Stop the exhibit with Ctrl+Shift+S to use
 # the PC otherwise. On by default.
 # appKeepFocus = True
-# appKeepFocusExcept = ['Taskmgr.exe']
+# appKeepFocusExcept = ['TeamViewer.exe']            # Windows example
+# appKeepFocusExcept = ['gnome-terminal-server']     # Linux example: the Terminal
 
 # Windows only: text in the title of the app's main window. If no window
 # with that title appears within appReadyTimeout seconds of the app
